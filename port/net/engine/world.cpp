@@ -10,6 +10,93 @@
 #include "port/src/port_globals.hpp"
 #include "port/src/rand/state.hpp" // PortRand::ParticleMemory
 #include <string.h>
+#ifdef GTA2_XBOX
+#include <stdint.h>
+#include <algorithm>
+#include <xmmintrin.h>
+
+static inline void XboxFastSaveCopy(unsigned char* dst, const unsigned char* src, size_t n)
+{
+    if (n < 128)
+    {
+        memcpy(dst, src, n);
+        return;
+    }
+    const size_t head = (16 - (reinterpret_cast<uintptr_t>(dst) & 15)) & 15;
+    if (head)
+    {
+        memcpy(dst, src, head);
+        dst += head;
+        src += head;
+        n -= head;
+    }
+    while (n >= 64)
+    {
+        _mm_prefetch(reinterpret_cast<const char*>(src + 256), _MM_HINT_NTA);
+        __m128 v0 = _mm_loadu_ps(reinterpret_cast<const float*>(src));
+        __m128 v1 = _mm_loadu_ps(reinterpret_cast<const float*>(src + 16));
+        __m128 v2 = _mm_loadu_ps(reinterpret_cast<const float*>(src + 32));
+        __m128 v3 = _mm_loadu_ps(reinterpret_cast<const float*>(src + 48));
+        _mm_stream_ps(reinterpret_cast<float*>(dst), v0);
+        _mm_stream_ps(reinterpret_cast<float*>(dst + 16), v1);
+        _mm_stream_ps(reinterpret_cast<float*>(dst + 32), v2);
+        _mm_stream_ps(reinterpret_cast<float*>(dst + 48), v3);
+        src += 64;
+        dst += 64;
+        n -= 64;
+    }
+    if (n)
+    {
+        memcpy(dst, src, n);
+    }
+}
+
+static inline void XboxFastRestoreCopy(unsigned char* dst, const unsigned char* src, size_t n)
+{
+    if (n < 128)
+    {
+        memcpy(dst, src, n);
+        return;
+    }
+    const size_t head = (16 - (reinterpret_cast<uintptr_t>(dst) & 15)) & 15;
+    if (head)
+    {
+        memcpy(dst, src, head);
+        dst += head;
+        src += head;
+        n -= head;
+    }
+    while (n >= 64)
+    {
+        _mm_prefetch(reinterpret_cast<const char*>(src + 256), _MM_HINT_NTA);
+        const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
+        uint32_t* d32 = reinterpret_cast<uint32_t*>(dst);
+        uint32_t diff = 0;
+        for (int k = 0; k < 16; k++)
+        {
+            diff |= (s32[k] ^ d32[k]);
+        }
+        if (diff)
+        {
+            __m128 v0 = _mm_loadu_ps(reinterpret_cast<const float*>(src));
+            __m128 v1 = _mm_loadu_ps(reinterpret_cast<const float*>(src + 16));
+            __m128 v2 = _mm_loadu_ps(reinterpret_cast<const float*>(src + 32));
+            __m128 v3 = _mm_loadu_ps(reinterpret_cast<const float*>(src + 48));
+            _mm_store_ps(reinterpret_cast<float*>(dst), v0);
+            _mm_store_ps(reinterpret_cast<float*>(dst + 16), v1);
+            _mm_store_ps(reinterpret_cast<float*>(dst + 32), v2);
+            _mm_store_ps(reinterpret_cast<float*>(dst + 48), v3);
+        }
+        src += 64;
+        dst += 64;
+        n -= 64;
+    }
+    if (n)
+    {
+        memcpy(dst, src, n);
+    }
+}
+#endif
 
 EXTERN_GLOBAL(Light**, gLightGrid);
 
@@ -84,6 +171,30 @@ static void AddGlobals(std::vector<net::engine::Block>& blocks, size_t from, siz
     using net::engine::Block;
     size_t count = 0;
     const PortGlobal* const* globals = PortGlobals(&count);
+#ifdef GTA2_XBOX
+    static std::vector<unsigned char> sGlobalFlags;
+    if (sGlobalFlags.size() < count)
+    {
+        const size_t oldSize = sGlobalFlags.size();
+        sGlobalFlags.resize(count);
+        for (size_t k = oldSize; k < count; k++)
+        {
+            const unsigned og = globals[k]->mOgAddr;
+            sGlobalFlags[k] = (unsigned char)((FrameLoop(og) ? 1 : 0) | (NoPointee(og) ? 2 : 0));
+        }
+    }
+    for (size_t i = from; i < to && i < count; i++)
+    {
+        const unsigned char flags = sGlobalFlags[i];
+        if (flags & 1)
+        {
+            continue;
+        }
+        const PortGlobal& g = *globals[i];
+        Block b = {(unsigned char*)g.mVar, g.mSize, g.mName};
+        blocks.push_back(b);
+        if (g.mPointeeSize && !(flags & 2))
+#else
     for (size_t i = from; i < to && i < count; i++)
     {
         const PortGlobal& g = *globals[i];
@@ -94,6 +205,7 @@ static void AddGlobals(std::vector<net::engine::Block>& blocks, size_t from, siz
         Block b = {(unsigned char*)g.mVar, g.mSize, g.mName};
         blocks.push_back(b);
         if (g.mPointeeSize && !NoPointee(g.mOgAddr))
+#endif
         {
             unsigned char* p;
             memcpy(&p, g.mVar, sizeof(p));
@@ -113,9 +225,16 @@ size_t net::engine::RegisteredGlobals()
     return count;
 }
 
+#ifdef GTA2_XBOX
 std::vector<net::engine::Block> net::engine::WorldBlocks()
 {
     std::vector<Block> blocks;
+    blocks.reserve(2048);
+#else
+std::vector<net::engine::Block> net::engine::WorldBlocks()
+{
+    std::vector<Block> blocks;
+#endif
     // A function's static registers when the function first runs (port/src/port_globals.hpp): those registered after the
     // first set was taken go last, so a world saved before one came is the start of the set after it (RestoreWorld)
     static const size_t sEarly = RegisteredGlobals();
@@ -177,6 +296,40 @@ size_t net::engine::SaveWorld(const std::vector<Block>& blocks, std::vector<unsi
     {
         n += blocks[i].size;
     }
+#ifdef GTA2_XBOX
+    if (out.capacity() < n)
+    {
+        out.reserve(n + 65536);
+    }
+    out.resize(n);
+    static bool sLoggedTop = false;
+    if (!sLoggedTop)
+    {
+        sLoggedTop = true;
+        MEMORYSTATUS ms = {};
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatus(&ms);
+        SDL_Log("Net SaveWorld: %zu KB (%zu blocks), RAM free: %lu / %lu MB",
+                n / 1024, blocks.size(),
+                static_cast<unsigned long>(ms.dwAvailPhys / (1024 * 1024)),
+                static_cast<unsigned long>(ms.dwTotalPhys / (1024 * 1024)));
+        std::vector<Block> top = blocks;
+        std::sort(top.begin(), top.end(), [](const Block& a, const Block& b) { return a.size > b.size; });
+        for (size_t k = 0; k < top.size() && k < 8; k++)
+        {
+            SDL_Log("  SaveWorld top[%zu]: %zu KB (%s)", k, top[k].size / 1024, top[k].name ? top[k].name : "?");
+        }
+    }
+    n = 0;
+    for (size_t i = 0; i < blocks.size(); i++)
+    {
+        gCopyingBlock = &blocks[i];
+        XboxFastSaveCopy(&out[n], blocks[i].addr, blocks[i].size);
+        n += blocks[i].size;
+    }
+    _mm_sfence();
+    gCopyingBlock = NULL;
+#else
     out.resize(n);
     n = 0;
     for (size_t i = 0; i < blocks.size(); i++)
@@ -186,6 +339,7 @@ size_t net::engine::SaveWorld(const std::vector<Block>& blocks, std::vector<unsi
         n += blocks[i].size;
     }
     gCopyingBlock = NULL;
+#endif
     return n;
 }
 
@@ -195,7 +349,11 @@ void net::engine::RestoreWorld(const std::vector<Block>& blocks, const std::vect
     for (size_t i = 0; i < blocks.size() && n + blocks[i].size <= in.size(); i++) // a world saved before a block came: the start
     {
         gCopyingBlock = &blocks[i];
+#ifdef GTA2_XBOX
+        XboxFastRestoreCopy(blocks[i].addr, &in[n], blocks[i].size);
+#else
         memcpy(blocks[i].addr, &in[n], blocks[i].size);
+#endif
         n += blocks[i].size;
     }
     gCopyingBlock = NULL;

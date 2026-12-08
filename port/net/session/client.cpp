@@ -16,7 +16,22 @@
 
 namespace
 {
+#ifdef GTA2_XBOX
+static int XboxNetSaveSlots()
+{
+    MEMORYSTATUS ms = {};
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatus(&ms);
+    // 128 MB Xbox: 10 slots (~27 MB, 333 ms RTT rollback, leaves ~54 MB free).
+    // 64 MB stock Xbox: 4 slots (~11 MB, 133 ms RTT rollback).
+    return ms.dwTotalPhys > (80u * 1024u * 1024u) ? 10 : 4;
+}
+const int kSaves = XboxNetSaveSlots();
+static double gXboxTickSaveUs = 0.0;
+static uint32_t gXboxTickSaveCount = 0;
+#else
 const int kSaves = 32; // ticks a snapshot may be behind and still be reconciled (about 1 s)
+#endif
 const int kMaxFastForward = 8; // ticks our commands may come late and be caught up at once (FastForward); more: a jump
 const uint32_t kMaxMapChangePause = 300; // ticks a map change's end may be off; further: a bad end tick
 const uint32_t kLatePatience = 4; // server ticks our commands stay late before they are caught up
@@ -673,8 +688,16 @@ void net::Client::Resimulate(uint32_t s)
         mStats.resimUs += us(mark, ticked);
         // Only the first ticks: the next snapshots restore those (a save is 3 MB, most of a rollback's time); the later
         // ones keep their save of before, still a world of that tick, which a snapshot after a few lost ones restores
+#ifdef GTA2_XBOX
+        // OG Xbox bandwidth optimization: only save inside Resimulate if the slot
+        // doesn't already hold a save for tick t (e.g. right after a Resync jump).
+        // Normally RecordTick() already saved tick t, and the next snapshot overwrites
+        // all replicated entities via Apply(snap) anyway.
+        if (!mSaves[t % kSaves]->valid || mSaves[t % kSaves]->tick != t)
+#else
         const int keep = Env().resimSaves;
         if (keep <= 0 || t <= s + (uint32_t)keep)
+#endif
         {
             engine::SaveGame(*mSaves[t % kSaves], t);
             mStale[t % kSaves] = false;
@@ -976,7 +999,17 @@ void net::Client::CountTestStats()
 void net::Client::RecordTick()
 {
     mTick++;
+#ifdef GTA2_XBOX
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        engine::SaveGame(*mSaves[mTick % kSaves], mTick);
+        const auto t1 = std::chrono::steady_clock::now();
+        gXboxTickSaveUs += (double)std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        gXboxTickSaveCount++;
+    }
+#else
     engine::SaveGame(*mSaves[mTick % kSaves], mTick);
+#endif
     mStale[mTick % kSaves] = false;
     TickRecord& rec = mHist[mTick % kRing];
     engine::PlayerPosition(mSlot, &rec.predX, &rec.predY);
@@ -1588,7 +1621,42 @@ void net::Client::Frame()
                mStats.resimTicks - resimTicks);
         sLast = start;
     }
+#ifdef GTA2_XBOX
     engine::GuardPeds(); // again: the snapshot this frame applied comes before the next tick
+    static uint32_t sPerfFrames = 0;
+    static uint32_t sPrevRec = 0, sPrevTicks = 0, sPrevPlain = 0;
+    static double sPrevRst = 0.0, sPrevResim = 0.0, sPrevSave = 0.0;
+    static Clock::time_point sPerfStart = Clock::now();
+    if (++sPerfFrames >= 120)
+    {
+        const Clock::time_point nowTp = Clock::now();
+        const double wallMs = (double)std::chrono::duration_cast<std::chrono::milliseconds>(nowTp - sPerfStart).count();
+        const double fps = wallMs > 0.0 ? (sPerfFrames * 1000.0) / wallMs : 0.0;
+        const uint32_t dRec = mStats.reconciles - sPrevRec;
+        const uint32_t dTicks = mStats.resimTicks - sPrevTicks;
+        const uint32_t dPlain = mStats.plainApplies - sPrevPlain;
+        const double dRst = (mStats.restoreUs - sPrevRst) / 1000.0;
+        const double dResim = (mStats.resimUs - sPrevResim) / 1000.0;
+        const double dSave = (mStats.saveUs - sPrevSave) / 1000.0;
+        const double denom = dRec ? (double)dRec : 1.0;
+        const double tickSaveMs = gXboxTickSaveCount ? (gXboxTickSaveUs / 1000.0) / gXboxTickSaveCount : 0.0;
+        SDL_Log("Net perf: %.1f fps ping=%ums rec=%u plain=%u tickSave=%.1fms recAvg=%.1fms (rst=%.1f resim=%.1f save=%.1f) ticks=%.1f",
+                fps, mPingMs, dRec, dPlain, tickSaveMs, (dRst + dResim + dSave) / denom,
+                dRst / denom, dResim / denom, dSave / denom, dTicks / denom);
+        sPerfFrames = 0;
+        sPerfStart = nowTp;
+        sPrevRec = mStats.reconciles;
+        sPrevTicks = mStats.resimTicks;
+        sPrevPlain = mStats.plainApplies;
+        sPrevRst = mStats.restoreUs;
+        sPrevResim = mStats.resimUs;
+        sPrevSave = mStats.saveUs;
+        gXboxTickSaveUs = 0.0;
+        gXboxTickSaveCount = 0;
+    }
+#else
+    engine::GuardPeds(); // again: the snapshot this frame applied comes before the next tick
+#endif
 }
 
 void net::Client::AfterTick()
@@ -1626,7 +1694,19 @@ void net::Client::Step()
     engine::ClientModeFrame();
     if (mSaves.empty())
     {
+#ifdef GTA2_XBOX
+        {
+            MEMORYSTATUS ms = {};
+            ms.dwLength = sizeof(ms);
+            GlobalMemoryStatus(&ms);
+            SDL_Log("Net rollback ring: %d slots (RAM free: %lu / %lu MB)", kSaves,
+                    static_cast<unsigned long>(ms.dwAvailPhys / (1024 * 1024)),
+                    static_cast<unsigned long>(ms.dwTotalPhys / (1024 * 1024)));
+        }
         for (int i = 0; i < kSaves; i++)
+#else
+        for (int i = 0; i < kSaves; i++)
+#endif
         {
             mSaves.emplace_back(new engine::SavedWorld());
         }

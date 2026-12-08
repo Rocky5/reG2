@@ -1,0 +1,110 @@
+#pragma once
+
+#include <xtl.h>
+#include <xgraphics.h>
+#include "renderer.hpp"
+#include <vector>
+
+struct RTexture
+{
+    IDirect3DTexture8* mTex = NULL;
+    s32 mWidth = 0;
+    s32 mHeight = 0;
+    f32 mUvScaleU = 1.0f;
+    f32 mUvScaleV = 1.0f;
+    bool mLinear = false;
+    D3DFORMAT mFormat = D3DFMT_A8R8G8B8;
+};
+
+class XboxD3D8Renderer : public IRenderer
+{
+  public:
+    XboxD3D8Renderer();
+    ~XboxD3D8Renderer() override;
+
+    bool AttachDevice(IDirect3DDevice8* pDevice);
+    void Shutdown();
+    bool HasDevice() const { return mDevice != NULL; }
+
+    void SetLogicalSize(s32 width, s32 height);
+    s32 LogicalWidth() const { return mLogicalW; }
+    s32 LogicalHeight() const { return mLogicalH; }
+    s32 TargetWidth() const { return mScreenW; }
+    s32 TargetHeight() const { return mScreenH; }
+
+    void SetOptions(const RenderOptions& options);
+    const RenderOptions& Options() const override { return mOptions; }
+
+    // IRenderer interface
+    RTexture* CreateTexture() override;
+    void UploadTexture(RTexture* pTex, s32 width, s32 height, const u32* pRgba, RMipmaps mipmaps) override;
+    void FreeTexture(RTexture* pTex) override;
+
+    void BeginScene() override;
+    void EndScene() override;
+
+    void DrawTriangles(const RVertex* pVerts, s32 count, RTexture* pTex, u32 state) override;
+    void SetClipRect(f32 left, f32 top, f32 right, f32 bottom) override;
+
+    void SetLights(const RLight* pLights, s32 count, const f32* pAmbient, f32 unlitAmbient) override;
+    void SetOcclusion(const u8* pCells, s32 width, s32 height, s32 depth, f32 strength) override;
+
+    u32 GetDrawCallCount() const override { return mDrawCalls; }
+
+    // Framebuffer & presentation helpers (used by xbox_video.cpp)
+    void Clear(u8 r, u8 g, u8 b, s32 left, s32 top, s32 right, s32 bottom);
+    void CompositeSurface(const u16* pRgb565, s32 pitchBytes, s32 width, s32 height, u16 colorKey);
+    void Present();
+    void PresentImage(const u8* pRgba, s32 width, s32 height);
+    void SetGamma(f32 r, f32 g, f32 b);
+    void SetVsync(bool enabled);
+    bool Vsync() const { return mVsync; }
+
+  private:
+    struct D3DVert
+    {
+        f32 x, y, z, rhw;
+        D3DCOLOR color;
+        f32 u, v;
+    };
+    static const DWORD kFvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+    static const size_t kMaxBatchVerts = 6144;
+
+    void EnsureSceneBegun();
+    void ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f32* pDstH) const;
+    void ApplyState(RTexture* pTex, u32 state);
+    void ApplyClipRect();
+    void Flush();
+    void ReleaseTempTextures();
+    void UpdateScreenSizeFromDevice();
+
+    IDirect3DDevice8* mDevice;
+    s32 mScreenW;
+    s32 mScreenH;
+    s32 mLogicalW;
+    s32 mLogicalH;
+
+    RenderOptions mOptions;
+    bool mInFrame;
+    bool mSceneBegun;
+    bool mVsync;
+
+    bool mStateValid;
+    RTexture* mBoundTex;
+    u32 mBoundState;
+
+    bool mClipActive;
+    f32 mClipL, mClipT, mClipR, mClipB;
+
+    std::vector<D3DVert> mBatch;
+    u32 mDrawCalls;
+
+    // Reusable linear textures for the 16-bit CPU overlay surface and Bink movies
+    IDirect3DTexture8* mSurfaceTex;
+    s32 mSurfaceTexW;
+    s32 mSurfaceTexH;
+
+    IDirect3DTexture8* mMovieTex;
+    s32 mMovieTexW;
+    s32 mMovieTexH;
+};

@@ -1,0 +1,135 @@
+# reG2 for Original Xbox (OXDK + RXDK-SDL3 + Direct3D 8)
+#
+# Builds Source/ + port/ + port/xbox/ into build/app_obj/default.xbe using OXDK.
+# Usage: make -C port/xbox -j8   (OXDK_DIR=/path/to/OXDK to override)
+
+OXDK_DIR      ?= /Users/milenko/OXDK
+XBE_TITLE      = reG2
+XBE_NAME       = Grand Theft Auto 2 (reG2)
+XBE_MODE       = RETAIL
+XBE_LIMIT64MB ?= no
+OXDK_LIBCXX    = 1
+OUTPUT_DIR     = build/app_obj
+
+REG2_DIR := ../..
+SDL3_DIR := third_party/RXDK-SDL3
+SDL3_LIB := build/libSDL3.a
+
+# Pull the exact upstream game source list from reG2/CMakeLists.txt (excluding ImGuiDebug, NetPlay, NetUi).
+GTA2_GAME_SRCS := $(shell python3 list_sources.py --game $(REG2_DIR))
+GTA2_NET_SRCS  := $(shell python3 list_sources.py --net $(REG2_DIR))
+ENET_SRCS      := $(shell python3 list_sources.py --enet $(REG2_DIR))
+
+# Port game-enhancement sources (everything except Android touch_controls.cpp).
+REG2_PORT_SRCS := \
+	$(filter-out $(REG2_DIR)/port/src/touch_controls.cpp,$(wildcard $(REG2_DIR)/port/src/*.cpp)) \
+	$(REG2_DIR)/port/src/rand/rand.cpp \
+	$(REG2_DIR)/port/src/rand/particle.cpp \
+	$(REG2_DIR)/port/src/pool/guard.cpp \
+	$(REG2_DIR)/port/renderer/gbh_api.cpp \
+	$(REG2_DIR)/port/renderer/cmdlog.cpp \
+	$(REG2_DIR)/port/renderer/capture.cpp
+
+# Reusable compat modules from reG2/port/compat/src/ (window/log/crt/video/main/guids are replaced by xbox/src/).
+REG2_COMPAT_SRCS := \
+	$(REG2_DIR)/port/compat/src/dinput.cpp \
+	$(REG2_DIR)/port/compat/src/dll.cpp \
+	$(REG2_DIR)/port/compat/src/kernel.cpp \
+	$(REG2_DIR)/port/compat/src/miles.cpp \
+	$(REG2_DIR)/port/compat/src/miles3d.cpp \
+	$(REG2_DIR)/port/compat/src/mouse.cpp \
+	$(REG2_DIR)/port/compat/src/pad.cpp \
+	$(REG2_DIR)/port/compat/src/registry.cpp
+
+# Vendored Bink 1 decoder (bink.c wrapped via xbox_libbink_bink.c to avoid APFS collision with Source/Bink.cpp).
+LIBBINK_SRCS := $(filter-out $(REG2_DIR)/port/3rdParty/libbink/bink.c,$(wildcard $(REG2_DIR)/port/3rdParty/libbink/*.c))
+
+# Xbox-specific sources.
+XBOX_SRCS := \
+	src/xbox_main.cpp \
+	src/xbox_d3d8_renderer.cpp \
+	src/xbox_video.cpp \
+	src/xbox_window.cpp \
+	src/xbox_crt.cpp \
+	src/xbox_log.cpp \
+	src/xbox_kernel_extra.cpp \
+	src/xbox_guids.cpp \
+	src/xbox_libcxx_extra.cpp \
+	src/xbox_bink_compat.cpp \
+	src/xbox_libbink_bink.c \
+	src/xbox_enet.c
+
+SRCS := \
+	$(GTA2_GAME_SRCS) \
+	$(GTA2_NET_SRCS) \
+	$(ENET_SRCS) \
+	$(REG2_DIR)/test.cpp \
+	$(REG2_DIR)/StdAfx.cpp \
+	$(REG2_PORT_SRCS) \
+	$(REG2_COMPAT_SRCS) \
+	$(LIBBINK_SRCS) \
+	$(XBOX_SRCS) \
+	$(OXDK_DIR)/xbox/oxdk/libcxx-shim/libcxx_runtime.cpp
+
+# Common includes and defines.
+# Note: include/ comes BEFORE reG2/port/compat/include so <windows.h> resolves to
+# xbox/include/windows.h (<xtl.h> + desktop Win32 extras), while <dinput.h>, <ddraw.h>,
+# <dplay.h>, <mmsystem.h>, etc. resolve cleanly from reG2/port/compat/include/.
+REG2_INCLUDES := \
+	-Iinclude \
+	-Isdl3_oxdk \
+	-I$(SDL3_DIR)/include \
+	-I$(SDL3_DIR)/include/build_config \
+	-I$(REG2_DIR)/port/net/enet/include \
+	-I$(REG2_DIR)/port/net/session \
+	-I$(REG2_DIR)/port/net/engine \
+	-I$(REG2_DIR)/port/compat/src \
+	-I$(REG2_DIR)/port/include \
+	-I$(REG2_DIR)/port/renderer \
+	-I$(REG2_DIR)/port/src \
+	-I$(REG2_DIR)/Source \
+	-I$(REG2_DIR)
+
+REG2_DEFINES := \
+	-DGTA2_XBOX \
+	-DGTA2_PORT \
+	-DGTA2_PORT_SDL \
+	-DGTA2_NET_PLAY \
+	-DHAS_OFFSETOF=1 \
+	-DENET_CALLBACK= \
+	-DBUILD_MSS \
+	-DBUILD_BINK \
+	-D_CRT_SECURE_NO_WARNINGS \
+	-D_CRT_NON_CONFORMING_SWPRINTFS \
+	-D_CRT_NONSTDC_NO_WARNINGS \
+	-DSDL_DISABLE_ANALYZE_MACROS \
+	-DSDL_DISABLE_IMMINTRIN_H
+
+# Exact UB-preserving flags reG2 requires for decompiled VC6 game code.
+REG2_CODEGEN := \
+	-fasm-blocks -fsigned-char -fno-strict-aliasing -fwrapv \
+	-ftrivial-auto-var-init=zero -fno-delete-null-pointer-checks -fno-autolink \
+	-w
+
+CFLAGS   += -std=c99 $(REG2_DEFINES) $(REG2_INCLUDES) -w -include include/xbox_c99_math.h
+CXXFLAGS += -std=c++20 $(REG2_DEFINES) $(REG2_INCLUDES) $(REG2_CODEGEN) \
+            -Wno-address-of-temporary -Wno-c++11-narrowing -Wno-dynamic-exception-spec \
+            -include include/xbox_prelude.hpp
+
+# Link against retail XDK libs + xnet.lib + our prebuilt RXDK-SDL3 static archive.
+OXDK_LIBS := \
+	libcmt.lib libcpmt.lib oldnames.lib xboxkrnl.lib \
+	d3d8.lib d3dx8.lib xgraphics.lib dsound.lib xnet.lib xapilib.lib
+
+LIBS := $(SDL3_LIB)
+
+# Extra kernel import used by RXDK-SDL3's SDL_SYS_DelayNS.
+LDFLAGS += /alternatename:__imp__KeDelayExecutionThread=__imp__KeDelayExecutionThread@12
+
+include $(OXDK_DIR)/oxdk.mk
+
+# Ensure libSDL3.a is built before linking.
+$(OUTPUT_DIR)/$(XBE_TITLE).exe: $(SDL3_LIB)
+
+$(SDL3_LIB):
+	$(MAKE) -C sdl3_oxdk -j8

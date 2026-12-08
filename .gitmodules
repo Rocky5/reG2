@@ -13,3 +13,6 @@
 [submodule "3rdParty/cpp_permuter"]
 	path = 3rdParty/cpp_permuter
 	url = https://github.com/CriminalRETeam/cpp_permuter.git
+[submodule "port/xbox/third_party/RXDK-SDL3"]
+	path = port/xbox/third_party/RXDK-SDL3
+	url = https://github.com/Team-Resurgent/RXDK-SDL3.git
