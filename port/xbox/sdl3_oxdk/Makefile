@@ -1,5 +1,5 @@
 # Build RXDK-SDL3 as a static library (../build/libSDL3.a) using OXDK.
-OXDK_DIR   ?= /Users/milenko/OXDK
+OXDK_DIR   ?= $(HOME)/OXDK
 OXDK_ROOT  := $(OXDK_DIR)
 OXDK_XBOX_DIR := $(OXDK_DIR)/xbox
 XDK_DIR    ?= $(OXDK_XBOX_DIR)/xdk

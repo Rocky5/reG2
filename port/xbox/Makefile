@@ -3,7 +3,7 @@
 # Builds Source/ + port/ + port/xbox/ into build/app_obj/default.xbe using OXDK.
 # Usage: make -C port/xbox -j8   (OXDK_DIR=/path/to/OXDK to override)
 
-OXDK_DIR      ?= /Users/milenko/OXDK
+OXDK_DIR      ?= $(HOME)/OXDK
 XBE_TITLE      = reG2
 XBE_NAME       = Grand Theft Auto 2 (reG2)
 XBE_MODE       = RETAIL
@@ -133,3 +133,22 @@ $(OUTPUT_DIR)/$(XBE_TITLE).exe: $(SDL3_LIB)
 
 $(SDL3_LIB):
 	$(MAKE) -C sdl3_oxdk -j8
+
+# make package: build/reG2-xbox.zip, a reG2 folder ready to FTP to the console.
+PKG_DIR := build/package/reG2
+
+.PHONY: package
+package: $(OUTPUT_DIR)/default.xbe
+	rm -rf build/package build/reG2-xbox.zip
+	mkdir -p $(PKG_DIR)/data
+	cp $(OUTPUT_DIR)/default.xbe packaging/README.txt packaging/cmdline.txt $(PKG_DIR)/
+	cp packaging/data/PUT_YOUR_GAME_FILES_HERE.txt $(PKG_DIR)/data/
+	cp $(REG2_DIR)/port/LICENSE $(PKG_DIR)/LICENSE.txt
+	cp $(REG2_DIR)/port/NOTICE $(PKG_DIR)/NOTICE.txt
+	{ echo "Third-party code in default.xbe"; echo; \
+	  echo "== SDL 3 (RXDK-SDL3), zlib license"; cat $(SDL3_DIR)/LICENSE.txt; echo; \
+	  echo "== libbink, LGPL-2.1. Its source is in port/3rdParty/libbink of https://github.com/MrMilenko/reG2"; cat $(REG2_DIR)/port/3rdParty/libbink/LICENSE; echo; \
+	  echo "== ENet, MIT license"; cat $(REG2_DIR)/port/net/enet/LICENSE; } > $(PKG_DIR)/THIRD_PARTY.txt
+	cd build/package && zip -qrX ../reG2-xbox.zip reG2
+	cd build && shasum -a 256 reG2-xbox.zip > reG2-xbox.zip.sha256
+	@echo "=== Package: build/reG2-xbox.zip ==="

@@ -1,7 +1,7 @@
 // Original Xbox entry point for reG2 (OXDK + RXDK-SDL3 + XNet netplay).
 #include "port_platform.hpp"
 #include "reg2_version.h"
-#include "../reG2/port/net/net_main.hpp"
+#include "port/net/net_main.hpp"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>

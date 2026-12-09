@@ -22,8 +22,7 @@ static int XboxNetSaveSlots()
     MEMORYSTATUS ms = {};
     ms.dwLength = sizeof(ms);
     GlobalMemoryStatus(&ms);
-    // 128 MB Xbox: 10 slots (~27 MB, 333 ms RTT rollback, leaves ~54 MB free).
-    // 64 MB stock Xbox: 4 slots (~11 MB, 133 ms RTT rollback).
+    // 128 MB: 10 saves (about 27 MB, 333 ms of rollback); 64 MB: 4 (about 11 MB, 133 ms)
     return ms.dwTotalPhys > (80u * 1024u * 1024u) ? 10 : 4;
 }
 const int kSaves = XboxNetSaveSlots();
@@ -689,10 +688,7 @@ void net::Client::Resimulate(uint32_t s)
         // Only the first ticks: the next snapshots restore those (a save is 3 MB, most of a rollback's time); the later
         // ones keep their save of before, still a world of that tick, which a snapshot after a few lost ones restores
 #ifdef GTA2_XBOX
-        // OG Xbox bandwidth optimization: only save inside Resimulate if the slot
-        // doesn't already hold a save for tick t (e.g. right after a Resync jump).
-        // Normally RecordTick() already saved tick t, and the next snapshot overwrites
-        // all replicated entities via Apply(snap) anyway.
+        // RecordTick already saved tick t; only save again when the slot holds another tick (after a jump)
         if (!mSaves[t % kSaves]->valid || mSaves[t % kSaves]->tick != t)
 #else
         const int keep = Env().resimSaves;

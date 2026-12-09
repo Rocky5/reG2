@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <xmmintrin.h>
 
+// SSE1 copy with streaming stores, so a 3 MB save doesn't flush the cache
 static inline void XboxFastSaveCopy(unsigned char* dst, const unsigned char* src, size_t n)
 {
     if (n < 128)
@@ -51,6 +52,7 @@ static inline void XboxFastSaveCopy(unsigned char* dst, const unsigned char* src
     }
 }
 
+// Writes back only the 64-byte chunks that changed; most of the world is the same between ticks
 static inline void XboxFastRestoreCopy(unsigned char* dst, const unsigned char* src, size_t n)
 {
     if (n < 128)

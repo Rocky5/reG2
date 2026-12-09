@@ -1,0 +1,17 @@
+Put GTA2's data files in this folder.
+
+The easiest way: install reG2 on a PC once (https://github.com/reG2-project/reG2).
+Its first start sets up the game from your copy, music and intro movie
+included. Then copy the data folder it made into this one:
+
+  Windows   %APPDATA%\reG2\data
+  macOS     ~/Library/Application Support/reG2/data
+  Linux     ~/.local/share/reG2/data
+
+Or copy the data folder of an installed GTA2 for PC. Music goes in
+data\GTAudio\ and the intro movie in data\Movie\intro.bik. The game
+runs without them.
+
+When it's right, this folder holds fstyle.sty, the .sty, .gmp and
+.scr files of the three cities, the audio and frontend folders, and a
+.gxt file for your language.
