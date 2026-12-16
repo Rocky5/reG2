@@ -61,6 +61,7 @@ void port_LogWrite(const char* text, size_t size)
     {
         DWORD written = 0;
         WriteFile(sLogFile, text, static_cast<DWORD>(size), &written, NULL);
+        FlushFileBuffers(sLogFile);
     }
 }
 
@@ -72,12 +73,4 @@ void port_LogExit(int code)
         CloseHandle(sLogFile);
         sLogFile = INVALID_HANDLE_VALUE;
     }
-}
-
-void port_InstallCrashHandler()
-{
-}
-
-void port_InstallCrashReport()
-{
 }

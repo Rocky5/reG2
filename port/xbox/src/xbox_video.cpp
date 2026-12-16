@@ -9,6 +9,8 @@
 
 #define VID_EXPORT extern "C"
 
+void port_RegistryTick(); // compat/src/registry.cpp
+
 namespace
 {
 class XboxVidSystem
@@ -378,7 +380,7 @@ std::vector<FullscreenMode> FullscreenModes()
         }
         const FullscreenMode mode = {*ppModes[i], CentiHz(*ppModes[i])};
         bool known = false;
-        for (size_t j = 1; j < modes.size(); j++)
+        for (size_t j = 0; j < modes.size(); j++) // the default mode too: it is one of the list's
         {
             known = known || (modes[j].mMode.w == mode.mMode.w && modes[j].mMode.h == mode.mMode.h &&
                               (modes[j].mCentiHz + 50) / 100 == (mode.mCentiHz + 50) / 100);
@@ -392,12 +394,51 @@ std::vector<FullscreenMode> FullscreenModes()
     return modes;
 }
 
+// ASPECT RATIO (port/src/settings.cpp): the size of the largest picture in that shape on the TV, black bars around it.
+// Drawn at no less than the game's 640x480: at 480 lines, 16:9 is 852x480 scaled to the 360 lines it has.
+bool FitAspect(int* pW, int* pH)
+{
+    static const float kRatios[] = {4.0f / 3, 16.0f / 10, 16.0f / 9, 21.0f / 9};
+    const DWORD index = ScreenGet("port_aspect_ratio", 0);
+    if (index == 0 || *pW <= 0 || *pH <= 0)
+    {
+        return false;
+    }
+    const float ratio = kRatios[(index > 4 ? 4 : index) - 1];
+    const float h = std::max(480.0f, std::min(1.0f, XboxD3D8Renderer::ScreenShape(*pW, *pH) / ratio) * *pH);
+    *pW = static_cast<int>(h * ratio + 0.5f) & ~1;
+    *pH = static_cast<int>(h + 0.5f);
+    return true;
+}
+
 void GameSize(int screenW, int screenH, int* pW, int* pH)
 {
+    FitAspect(&screenW, &screenH);
     *pW = screenW < 640 ? 640 : screenW & ~1;
     *pH = screenH < 480 ? 480 : screenH;
 }
 } // namespace
+
+void port_FreeUnseenTextures(); // port/renderer/gbh_api.cpp
+
+// For gbh_api.cpp's TrimTextures.
+u32 port_XboxFreeKb()
+{
+    MEMORYSTATUS ms = {};
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatus(&ms);
+    return static_cast<u32>(ms.dwAvailPhys / 1024);
+}
+
+void port_XboxTexturesTrimmed(u32 count, u32 beforeKb, u32 afterKb)
+{
+    static u32 sLogged;
+    if (count && sLogged < 20) // the log is a file on the hard disk
+    {
+        sLogged++;
+        SDL_Log("Memory: %u textures freed, RAM free %u -> %u KB", count, beforeKb, afterKb);
+    }
+}
 
 void port_SetRenderOptions(bool trueColour, int bloomTenths, bool perPixelLighting, int textureFilter, int msaa, bool softShadows)
 {
@@ -497,8 +538,9 @@ int port_SetFrameWidth(bool wide)
     int w = 640;
     if (wide && sVidSystem)
     {
-        const int sw = sVidSystem->Renderer().TargetWidth();
-        const int sh = sVidSystem->Renderer().TargetHeight();
+        int sw = sVidSystem->Renderer().TargetWidth();
+        int sh = sVidSystem->Renderer().TargetHeight();
+        FitAspect(&sw, &sh);
         if (sh > 0 && sw * 480 / sh > 640)
         {
             w = (sw * 480 / sh) & ~1;
@@ -592,7 +634,7 @@ void port_ApplyVsync()
 {
     if (sVidSystem)
     {
-        sVidSystem->Renderer().SetVsync(ScreenGet("port_vsync", 1) != 0);
+        sVidSystem->Renderer().SetVsync(true); // always, as the device presents
     }
 }
 
@@ -713,6 +755,7 @@ VID_EXPORT s32 GTA2_CC Vid_SetMode(SVideo* pVideo, HWND hWnd, s32 modeId)
         h = 480;
     }
 
+    port_FreeUnseenTextures();
     port_SetFullscreen(hWnd, true);
     pVideo->field_4C0_hwnd = hWnd;
 
@@ -728,6 +771,7 @@ VID_EXPORT s32 GTA2_CC Vid_SetMode(SVideo* pVideo, HWND hWnd, s32 modeId)
         port_ApplyVsync();
     }
 
+    pSys->Renderer().SetKeepShape(ScreenGet("port_aspect_ratio", 0) != 0);
     pSys->SetMode(modeId, w, h);
     SDL_Log("Vid_SetMode %d: %dx%d (screen %dx%d)", modeId, w, h,
             pSys->Renderer().TargetWidth(), pSys->Renderer().TargetHeight());
@@ -747,6 +791,7 @@ VID_EXPORT void GTA2_CC Vid_FlipBuffers(SVideo* pVideo)
         LogFirstFrames();
     }
     port_MouseEndFrame();
+    port_RegistryTick();
 }
 
 VID_EXPORT void GTA2_CC Vid_ReleaseSurface(SVideo*)

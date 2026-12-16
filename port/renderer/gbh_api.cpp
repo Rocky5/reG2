@@ -10,6 +10,12 @@
 #include <string.h>
 #include <vector>
 
+#if defined(GTA2_XBOX)
+// port/xbox/src/xbox_video.cpp
+u32 port_XboxFreeKb();
+void port_XboxTexturesTrimmed(u32 count, u32 beforeKb, u32 afterKb);
+#endif
+
 namespace
 {
 struct SGlobals
@@ -51,6 +57,12 @@ struct TexData
     bool mImage; // 16-bit TGA image, already converted to mPixels
     u32 mEpoch;  // gTextureEpoch of the last conversion
     std::vector<u32> mPixels;
+#if defined(GTA2_XBOX)
+    u32 mLastScene; // gSceneCount when it was last drawn
+    STexture* mOwner;
+    TexData* mPrev; // the list of them all (TrimTextures)
+    TexData* mNext;
+#endif
 };
 
 struct ImageEntry
@@ -191,10 +203,50 @@ u16 To565(u32 rgb)
     return (u16)(((r * 31 / 255) << 11) | ((g * 63 / 255) << 5) | (b * 31 / 255));
 }
 
+#if defined(GTA2_XBOX)
+TexData* gpTexList;
+#endif
+
 TexData* Data(STexture* pTexture)
 {
     return pTexture ? (TexData*)pTexture->field_1C_ptr : 0;
 }
+
+TexData* NewTexData(STexture* pTexture)
+{
+    TexData* pData2 = new TexData();
+    pData2->mTex[kOpaque] = 0;
+    pData2->mTex[kAlpha] = 0;
+    pData2->mDirty[kOpaque] = pData2->mDirty[kAlpha] = true;
+    pData2->mImage = false;
+    pData2->mEpoch = gTextureEpoch;
+#if defined(GTA2_XBOX)
+    pData2->mLastScene = gSceneCount;
+    pData2->mOwner = pTexture;
+    pData2->mPrev = NULL;
+    pData2->mNext = gpTexList;
+    if (gpTexList)
+    {
+        gpTexList->mPrev = pData2;
+    }
+    gpTexList = pData2;
+#endif
+    pTexture->field_1C_ptr = pData2;
+    return pData2;
+}
+
+#if defined(GTA2_XBOX)
+void FreeTexData(TexData* pData)
+{
+    (pData->mPrev ? pData->mPrev->mNext : gpTexList) = pData->mNext;
+    if (pData->mNext)
+    {
+        pData->mNext->mPrev = pData->mPrev;
+    }
+    pData->mOwner->field_1C_ptr = NULL;
+    delete pData;
+}
+#endif
 
 STexture* NewTexture(s32 width, s32 height, u8* pData)
 {
@@ -208,13 +260,9 @@ STexture* NewTexture(s32 width, s32 height, u8* pData)
     pTexture->field_E_width = (u16)width;
     pTexture->field_10_height = (u16)height;
     pTexture->field_14_original_pixel_data_ptr = pData;
-    TexData* pData2 = new TexData();
-    pData2->mTex[kOpaque] = 0;
-    pData2->mTex[kAlpha] = 0;
-    pData2->mDirty[kOpaque] = pData2->mDirty[kAlpha] = true;
-    pData2->mImage = false;
-    pData2->mEpoch = gTextureEpoch;
-    pTexture->field_1C_ptr = pData2;
+#if !defined(GTA2_XBOX) // there once it is drawn (Resolve): a style has some 70,000, most of them never
+    NewTexData(pTexture);
+#endif
     return pTexture;
 }
 
@@ -222,6 +270,12 @@ STexture* NewTexture(s32 width, s32 height, u8* pData)
 RTexture* Resolve(STexture* pTexture, int variant)
 {
     TexData* pData = Data(pTexture);
+#if defined(GTA2_XBOX)
+    if (!pData && pTexture)
+    {
+        pData = NewTexData(pTexture);
+    }
+#endif
     if (!pData || !gRenderer)
     {
         return 0;
@@ -230,6 +284,9 @@ RTexture* Resolve(STexture* pTexture, int variant)
     {
         variant = kOpaque;
     }
+#if defined(GTA2_XBOX)
+    pData->mLastScene = gSceneCount;
+#endif
     if (!pData->mTex[variant])
     {
         pData->mTex[variant] = gRenderer->CreateTexture();
@@ -280,6 +337,67 @@ RTexture* Resolve(STexture* pTexture, int variant)
     }
     return pData->mTex[variant];
 }
+
+#if defined(GTA2_XBOX)
+// Frees the textures not drawn for that many scenes; Resolve converts one again from the style's pixels, which stay,
+// when it is next drawn.
+u32 FreeUnseen(u32 unseen)
+{
+    u32 freed = 0;
+    for (TexData *p = gpTexList, *pNext; p; p = pNext)
+    {
+        pNext = p->mNext;
+        if (gSceneCount - p->mLastScene < unseen)
+        {
+            continue;
+        }
+        for (s32 v = 0; v < 2; v++)
+        {
+            if (p->mTex[v])
+            {
+                gRenderer->FreeTexture(p->mTex[v]);
+                p->mTex[v] = NULL;
+                p->mDirty[v] = true;
+                freed++;
+            }
+        }
+        if (!p->mImage) // an image's pixels are here alone
+        {
+            FreeTexData(p);
+        }
+    }
+    return freed;
+}
+
+// Never one the GPU may still be drawing.
+const u32 kLeastUnseen = 30;
+
+// The Xbox's 64 MB do not hold every texture a level shows in the end. When little is free, the longest unseen go first.
+// At 720p some 7 MB free is usual: those seen lately go only when far less is, or they would be converted all the time.
+void TrimTextures()
+{
+    const struct
+    {
+        u32 mBelowKb, mUnseen;
+    } kSteps[] = {{8 * 1024, 1800}, {8 * 1024, 600}, {4 * 1024, 150}, {4 * 1024, kLeastUnseen}};
+    const u32 kEvery = 15; // scenes between two looks
+    if (!gRenderer || gSceneCount % kEvery != 0)
+    {
+        return;
+    }
+    const u32 before = port_XboxFreeKb();
+    u32 freed = 0;
+    for (const auto& step : kSteps)
+    {
+        if (port_XboxFreeKb() >= step.mBelowKb)
+        {
+            break;
+        }
+        freed += FreeUnseen(step.mUnseen);
+    }
+    port_XboxTexturesTrimmed(freed, before, port_XboxFreeKb());
+}
+#endif
 
 void ConvertPalette(PalEntry* pPal)
 {
@@ -393,18 +511,54 @@ f32 SmoothStep(f32 t)
     return t * t * (3.0f - 2.0f * t);
 }
 
+#if defined(GTA2_XBOX)
+// exp(-x) from a table: the beams are worked out at many points there (DrawBeams), and its exp is slow.
+const f32 kExpRange = 8.0f;
+const s32 kExpSteps = 256;
+f32 gExpTable[kExpSteps + 2];
+
+void InitExpTable()
+{
+    for (s32 i = 0; i < kExpSteps + 2; i++)
+    {
+        gExpTable[i] = (f32)exp(-(double)i * kExpRange / kExpSteps);
+    }
+}
+
+f32 ExpNeg(f32 x)
+{
+    if (x >= kExpRange)
+    {
+        return 0.0f;
+    }
+    const f32 at = x > 0.0f ? x * (kExpSteps / kExpRange) : 0.0f;
+    const s32 i = (s32)at;
+    return gExpTable[i] + (gExpTable[i + 1] - gExpTable[i]) * (at - i);
+}
+#else
+f32 ExpNeg(f32 x)
+{
+    return expf(-x);
+}
+#endif
+
 // A beam's light at (dx, dy) from its lamp, 0 to 2: a glow on the lamp and a wide soft cone, gaussian
-// across (sigma the light's width, opening about 60 degrees), fading fast along. Nothing behind the lamp.
-f32 Beam(const LightInternal& light, f32 dx, f32 dy)
+// across (sigma the light's width, opening about 60 degrees), fading fast along. Nothing behind the lamp,
+// or a little with soft, which widens the edge there.
+f32 Beam(const LightInternal& light, f32 dx, f32 dy, f32 soft = 0.0f)
 {
     const f32 r = light.mRadius;
     const f32 along = dx * light.mDx + dy * light.mDy;
+    if (along <= -0.02f - soft || along >= r)
+    {
+        return 0.0f;
+    }
     const f32 ahead = along > 0.0f ? along : 0.0f;
     const f32 across2 = dx * dx + dy * dy - along * along;
     const f32 sigma = light.mWidth + 0.58f * ahead;
-    const f32 cone = expf(-ahead / (0.33f * r)) * expf(-across2 / (2.0f * sigma * sigma));
-    const f32 glow = expf(-(dx * dx + dy * dy) / (2.0f * 0.12f * 0.12f));
-    return SmoothStep((along + 0.02f) / 0.1f) * (1.0f - SmoothStep((along - 0.7f * r) / (0.3f * r))) * (cone + glow);
+    const f32 cone = ExpNeg(ahead / (0.33f * r)) * ExpNeg(across2 / (2.0f * sigma * sigma));
+    const f32 glow = ExpNeg((dx * dx + dy * dy) / (2.0f * 0.12f * 0.12f));
+    return SmoothStep((along + 0.02f + soft) / (0.1f + 2.0f * soft)) * (1.0f - SmoothStep((along - 0.7f * r) / (0.3f * r))) * (cone + glow);
 }
 
 // The most the beams together add to a point (the port's headlights), so that a group of cars
@@ -468,6 +622,167 @@ u32 NearLights(const Vert* pWorld, s32 count)
     }
     return n;
 }
+
+#if defined(GTA2_XBOX)
+// The beams on a tile. Its corners, a block apart, are too far from each other for a headlight's, and the Xbox lights no
+// pixels: a tile with beams is drawn without them, then again in small cells where they light it (DrawBeams).
+u16 gBeams[256];
+u32 gNumBeams;
+const s32 kMaxCells = 6;
+// The edge behind a lamp, too sharp for the cells: in steps otherwise. Mostly under the car.
+const f32 kBeamSoft = 0.1f;
+// Tiles split finely in a scene; past it, in a crowd of cars, coarsely.
+const u32 kFineTiles = 32;
+u32 gBeamScene;
+u32 gBeamTiles;
+
+// Takes the beams out of gNearLights' first n, those that light the primitive into gBeams; returns how many lights stay.
+u32 TakeBeams(const Vert* pWorld, s32 count, u32 n)
+{
+    gNumBeams = 0;
+    u32 kept = 0;
+    for (u32 k = 0; k < n; k++)
+    {
+        const LightInternal& light = gLights[gNearLights[k]];
+        if (light.mBeam <= 0.0f)
+        {
+            gNearLights[kept++] = gNearLights[k];
+            continue;
+        }
+        f32 along0 = 1e6f, along1 = -1e6f, across0 = 1e6f, across1 = -1e6f, z0 = 1e6f;
+        for (s32 i = 0; i < count; i++)
+        {
+            const f32 dx = pWorld[i].x - light.mX, dy = pWorld[i].y - light.mY;
+            const f32 along = dx * light.mDx + dy * light.mDy, across = dx * light.mDy - dy * light.mDx;
+            along0 = along < along0 ? along : along0;
+            along1 = along > along1 ? along : along1;
+            across0 = across < across0 ? across : across0;
+            across1 = across > across1 ? across : across1;
+            z0 = pWorld[i].z < z0 ? pWorld[i].z : z0;
+        }
+        const f32 far1 = along1 < light.mRadius ? along1 : light.mRadius;
+        const f32 side = 3.2f * (light.mWidth + 0.58f * (far1 > 0.0f ? far1 : 0.0f)) + 0.25f;
+        if (along1 > -0.02f - kBeamSoft && along0 < light.mRadius && across0 < side && across1 > -side && z0 < light.mCeiling + kCeilingFade)
+        {
+            gBeams[gNumBeams++] = gNearLights[k];
+        }
+    }
+    return kept;
+}
+
+// Between a primitive's corners at (s, t), as its triangles (0, 1, 2) and (0, 2, 3) have it.
+f32 Between(f32 c0, f32 c1, f32 c2, f32 c3, f32 s, f32 t)
+{
+    return s >= t ? c0 + s * (c1 - c0) + t * (c2 - c1) : c0 + t * (c3 - c0) + s * (c2 - c3);
+}
+
+// rv: the corners as drawn, lit by all but the beams; colours: theirs before lighting. over: the tile was drawn so and hides
+// what is below, so only the cells the beams light are drawn over it; otherwise all of them, instead of it.
+void DrawBeams(const RVertex* rv, const Vert* pWorld, s32 count, const u32* pColours, u8 shade, RTexture* pTex, u32 state, bool over)
+{
+    if (gBeamScene != gSceneCount)
+    {
+        gBeamScene = gSceneCount;
+        gBeamTiles = 0;
+    }
+    const s32 cells = gBeamTiles++ < kFineTiles ? kMaxCells : kMaxCells / 2;
+    const s32 last = count == 4 ? 3 : 2; // a triangle has s >= t only
+    const f32 w0 = 1.0f / rv[0].rhw, w1 = 1.0f / rv[1].rhw, w2 = 1.0f / rv[2].rhw, w3 = 1.0f / rv[last].rhw;
+    static f32 sLight[kMaxCells + 1][kMaxCells + 1][3];
+    static RVertex sVerts[kMaxCells + 1][kMaxCells + 1];
+    static RVertex sTris[kMaxCells * kMaxCells * 6];
+    for (s32 j = 0; j <= cells; j++)
+    {
+        for (s32 i = count == 4 ? 0 : j; i <= cells; i++)
+        {
+            const f32 s = (f32)i / cells, t = (f32)j / cells;
+            const f32 x = Between(pWorld[0].x, pWorld[1].x, pWorld[2].x, pWorld[last].x, s, t);
+            const f32 y = Between(pWorld[0].y, pWorld[1].y, pWorld[2].y, pWorld[last].y, s, t);
+            const f32 z = Between(pWorld[0].z, pWorld[1].z, pWorld[2].z, pWorld[last].z, s, t);
+            f32* pLight = sLight[j][i];
+            pLight[0] = pLight[1] = pLight[2] = 0.0f;
+            for (u32 b = 0; b < gNumBeams; b++)
+            {
+                const LightInternal& light = gLights[gBeams[b]];
+                const f32 dx = x - light.mX, dy = y - light.mY, dz = z - light.mZ;
+                if (dx * dx + dy * dy + dz * dz > light.mRadiusSquared)
+                {
+                    continue;
+                }
+                const f32 k = Beam(light, dx, dy, kBeamSoft) * light.mBrightness;
+                if (k > 0.0f)
+                {
+                    const f32 below = k * BelowCeiling(light, z);
+                    pLight[0] += light.mR * below;
+                    pLight[1] += light.mG * below;
+                    pLight[2] += light.mB * below;
+                }
+            }
+        }
+    }
+    static u8 sMade[kMaxCells + 1][kMaxCells + 1];
+    memset(sMade, 0, sizeof(sMade));
+    const f32 shadeScale = shade / 255.0f;
+    const auto Vertex = [&](s32 j, s32 i) -> const RVertex&
+    {
+        RVertex& o = sVerts[j][i];
+        if (!sMade[j][i])
+        {
+            sMade[j][i] = 1;
+            const f32* pLight = sLight[j][i];
+            const f32 s = (f32)i / cells, t = (f32)j / cells;
+            // The corners' light, and the beams' on top, as LightVertex adds them up.
+            u32 rgba = rv[0].rgba & 0xFF000000u;
+            for (s32 c = 0; c < 3; c++)
+            {
+                const s32 shift = c * 8;
+                const f32 base = Between((f32)(rv[0].rgba >> shift & 0xFF), (f32)(rv[1].rgba >> shift & 0xFF),
+                                         (f32)(rv[2].rgba >> shift & 0xFF), (f32)(rv[last].rgba >> shift & 0xFF), s, t);
+                const f32 v = base + Cap(pLight[c]) * shadeScale * (pColours[0] >> (16 - shift) & 0xFF);
+                rgba |= (v > 255.0f ? 255u : (u32)v) << shift;
+            }
+            // Along the tile in the world, which on the screen is in perspective.
+            o = rv[0];
+            o.rhw = 1.0f / Between(w0, w1, w2, w3, s, t);
+            o.x = Between(rv[0].x * w0, rv[1].x * w1, rv[2].x * w2, rv[last].x * w3, s, t) * o.rhw;
+            o.y = Between(rv[0].y * w0, rv[1].y * w1, rv[2].y * w2, rv[last].y * w3, s, t) * o.rhw;
+            o.u = Between(rv[0].u, rv[1].u, rv[2].u, rv[last].u, s, t);
+            o.v = Between(rv[0].v, rv[1].v, rv[2].v, rv[last].v, s, t);
+            o.rgba = rgba;
+        }
+        return o;
+    };
+    s32 n = 0;
+    const auto Triangle = [&](s32 j0, s32 i0, s32 j1, s32 i1, s32 j2, s32 i2)
+    {
+        const f32* a = sLight[j0][i0];
+        const f32* b = sLight[j1][i1];
+        const f32* c = sLight[j2][i2];
+        if (over && a[0] + a[1] + a[2] + b[0] + b[1] + b[2] + c[0] + c[1] + c[2] < 0.01f)
+        {
+            return;
+        }
+        sTris[n++] = Vertex(j0, i0);
+        sTris[n++] = Vertex(j1, i1);
+        sTris[n++] = Vertex(j2, i2);
+    };
+    for (s32 j = 0; j < cells; j++)
+    {
+        for (s32 i = count == 4 ? 0 : j; i < cells; i++)
+        {
+            Triangle(j, i, j, i + 1, j + 1, i + 1);
+            if (count == 4 || i > j)
+            {
+                Triangle(j, i, j + 1, i + 1, j + 1, i);
+            }
+        }
+    }
+    if (n)
+    {
+        gRenderer->DrawTriangles(sTris, n, pTex, state);
+    }
+}
+#endif
 
 // The share of a lit colour that ambient occlusion darkens: all of the ambient light and a little of the lights'.
 const f32 kAoOfLights = 0.25f;
@@ -679,7 +994,15 @@ void RenderVerts(u32 flags, STexture* pTexture, Vert* pVerts, s32 count, u32 bas
                           !softShadow && !(flags & FLAG_INTERNAL_BLIT);
     f32 aoShare[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     u32 unlit[4];
-    const u32 numNear = lit || (shadowLit && !perPixel) ? NearLights(pVerts + 4, count) : 0;
+    u32 numNear = lit || (shadowLit && !perPixel) ? NearLights(pVerts + 4, count) : 0;
+#if defined(GTA2_XBOX)
+    bool beams = false;
+    if (numNear && lit && pVerts == gpGameVerts[0])
+    {
+        numNear = TakeBeams(pVerts + 4, count, numNear);
+        beams = gNumBeams != 0;
+    }
+#endif
     if (lit)
     {
         for (s32 i = 0; i < count; i++)
@@ -799,7 +1122,19 @@ void RenderVerts(u32 flags, STexture* pTexture, Vert* pVerts, s32 count, u32 bas
         fprintf(stderr, "  -> amb=%.1f lights=%u state=%x diff=%08x %08x %08x %08x\n", gAmbient[0], gNumLights, state, pVerts[0].diff,
                 pVerts[1].diff, pVerts[2].diff, count > 3 ? pVerts[3].diff : 0);
     }
+#if defined(GTA2_XBOX)
+    const bool over = beams && !(state & (RS_BLEND_ADD | RS_BLEND_ALPHA));
+    if (!beams || over)
+    {
+        gRenderer->DrawTriangles(tris, n, pTex, state);
+    }
+    if (beams)
+    {
+        DrawBeams(rv, pVerts + 4, count, unlit, shade, pTex, state, over);
+    }
+#else
     gRenderer->DrawTriangles(tris, n, pTex, state);
+#endif
     if (gHeatLevel > 0.0f)
     {
         gRenderer->AddHeat(tris, n, pTex, gHeatLevel);
@@ -865,6 +1200,9 @@ GBH_EXPORT u32 GTA2_CC gbh_InitDLL(SVideo* pVideo)
 {
     InitGlobals();
     InitSqrtTable();
+#if defined(GTA2_XBOX)
+    InitExpTable();
+#endif
 #if defined(__i386__) || defined(_M_IX86)
     // As DMA's d3ddll: x87 single precision, rounding down, for the whole process (game code included).
     const char* pFpu = getenv("GTA2GL_KEEP_FPU");
@@ -926,6 +1264,9 @@ GBH_EXPORT void GTA2_CC gbh_BeginScene()
 {
     gGlobals.mNumPolysDrawn = 0;
     gSceneCount++;
+#if defined(GTA2_XBOX)
+    TrimTextures();
+#endif
     SyncOptions();
 #if defined(__i386__)
     if (gTraceScene && gSceneCount == gTraceScene)
@@ -1111,7 +1452,11 @@ GBH_EXPORT void GTA2_CC gbh_FreeTexture(STexture* pTexture)
                 gRenderer->FreeTexture(pData->mTex[v]);
             }
         }
+#if defined(GTA2_XBOX)
+        FreeTexData(pData);
+#else
         delete pData;
+#endif
     }
     free(pTexture);
 }
@@ -1264,6 +1609,37 @@ void port_Haze(f32 texel, f32 worldX, f32 worldY, f32 time, f32 amplitude, f32 r
     }
 }
 
+// The HUD's groups (port/src/hud_screen.hpp), for a renderer with a screen of its own for the HUD.
+bool port_SetHudGroup(s32 group)
+{
+    return gRenderer && gRenderer->SetHudGroup(group);
+}
+
+bool port_HudScreenDue()
+{
+    return !gRenderer || gRenderer->HudScreenDue();
+}
+
+bool port_KeepHudGroup(u32 key)
+{
+    return gRenderer && gRenderer->KeepHudGroup(key);
+}
+
+s32 port_HudScreenWidth()
+{
+    return gRenderer ? gRenderer->HudScreenWidth() : 0;
+}
+
+bool port_HudScreenPlace(s32 group, f32* pRect)
+{
+    return gRenderer && gRenderer->HudScreenPlace(group, pRect);
+}
+
+bool port_HudScreenPointer(f32* pX, f32* pY)
+{
+    return gRenderer && gRenderer->HudScreenPointer(pX, pY);
+}
+
 // TWIN STICK's reticle (port/src/twin_stick.cpp): an aged bronze ring round a red lamp, shaded as the HUD's sprites
 // (lit from the top left), size pixels wide at (x, y).
 void port_DrawReticle(f32 x, f32 y, f32 size, f32 alpha)
@@ -1390,6 +1766,19 @@ void port_DrawPicture(s32 slot, s32 width, s32 height, const u32* pRgba, const f
     }
 }
 
+#if defined(GTA2_XBOX)
+// Before the screen's buffers grow (Vid_SetMode).
+void port_FreeUnseenTextures()
+{
+    if (gRenderer)
+    {
+        const u32 before = port_XboxFreeKb();
+        const u32 freed = FreeUnseen(kLeastUnseen);
+        port_XboxTexturesTrimmed(freed, before, port_XboxFreeKb());
+    }
+}
+#endif
+
 void port_FreePictures()
 {
     for (s32 i = 0; i < kNumPictures && gRenderer == gPicturesOwner && gRenderer; i++)
@@ -1402,18 +1791,27 @@ void port_FreePictures()
     }
 }
 
-// Triangles as port_DrawPicture's, of a minimap texture uploaded again when its version changes.
+static bool gMinimapAdd;
+
+// Triangles as port_DrawPicture's, of a minimap texture uploaded again when its version changes; none for count 0,
+// which only uploads it.
 void port_DrawMinimap(s32 slot, s32 width, s32 height, const u32* pRgba, u32 version, const f32* pXyuv, const u32* pColours, s32 count)
 {
-    if (!gRenderer || slot >= kNumMinimapTextures || count <= 0)
+    if (!gRenderer || slot >= kNumMinimapTextures || count < 0 || (count == 0 && slot < 0))
     {
         return;
     }
     RTexture* pTex = slot >= 0 ? Picture(kNumPictures + slot, width, height, pRgba, version) : NULL;
-    if (slot < 0 || pTex)
+    if (count > 0 && (slot < 0 || pTex))
     {
-        DrawXyuv(pTex, RS_BLEND_ALPHA | RS_FILTER_LINEAR, pXyuv, pColours, count);
+        DrawXyuv(pTex, (gMinimapAdd ? RS_BLEND_ADD : RS_BLEND_ALPHA) | RS_FILTER_LINEAR, pXyuv, pColours, count);
     }
+}
+
+// What the minimap draws next adds to the screen (glows) instead of covering it.
+void port_AddMinimap(bool add)
+{
+    gMinimapAdd = add;
 }
 
 // What the minimap draws next is clipped to that rectangle (left, top, right, bottom), or with NULL not at all.
@@ -1435,7 +1833,7 @@ void port_ClipMinimap(const f32* pRect)
 namespace
 {
 // The port's particle textures (port/src/fire_smoke.cpp), by slot.
-const s32 kNumParticleTextures = 2;
+const s32 kNumParticleTextures = 3;
 RTexture* gParticleTextures[kNumParticleTextures];
 u32 gParticleVersions[kNumParticleTextures];
 IRenderer* gParticleTexturesOwner;
@@ -1630,7 +2028,7 @@ GBH_EXPORT s32 GTA2_CC gbh_LoadImage(SImage* pImage)
     {
         return -3;
     }
-    TexData* pData = Data(pTexture);
+    TexData* pData = Data(pTexture) ? Data(pTexture) : NewTexData(pTexture);
     pData->mImage = true;
     pData->mPixels.resize((size_t)w * h);
     const u16* src = (const u16*)((const u8*)pImage + offsetof(SImage, field_12) + pImage->field_0_id_len);

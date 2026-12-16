@@ -156,6 +156,7 @@ bool port_DikHeld(DWORD dik);
 // Game state the gamepad needs (port/src/game_hooks.cpp).
 bool port_GameRunning();
 bool port_QuitMessageShown(); // or the pause menu
+bool port_MenuCapturing(); // a menu waits for the input to bind to a control
 bool port_FrontendActive();
 bool port_FrontendTyping(); // a player name or password: the letters type it
 bool port_ChatTyping(); // a network game's chat line: every key types, no second key binding acts
@@ -173,9 +174,9 @@ int port_TwinStick();
 bool port_ControlHeld(int control);
 // TWIN STICK aims: on foot, or in a vehicle with a roof gun.
 bool port_TwinStickAims();
-// The local player with the controls on, in a vehicle, in either CONTROLS style.
+// The local player with the controls on, in a vehicle or driving one by remote control, in either CONTROLS style.
 bool port_Driving();
-// The local player in a vehicle, in any game (port_Driving: single player only).
+// The local player in a vehicle or driving one by remote control, in any game (port_Driving: single player only).
 bool port_InVehicle();
 // The local player on his way into a vehicle (walking to it or getting in).
 bool port_EnteringCar();

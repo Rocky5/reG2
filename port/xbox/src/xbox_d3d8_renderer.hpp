@@ -27,6 +27,10 @@ class XboxD3D8Renderer : public IRenderer
     bool HasDevice() const { return mDevice != NULL; }
 
     void SetLogicalSize(s32 width, s32 height);
+    // ASPECT RATIO is set: the picture keeps its shape on the TV (ScreenShape), not only in pixels.
+    void SetKeepShape(bool keep);
+    // The screen's shape on the TV, width by height: a 480 or 576 line mode fills a 4:3 or a 16:9 one, whatever its pixels.
+    static f32 ScreenShape(s32 width, s32 height);
     s32 LogicalWidth() const { return mLogicalW; }
     s32 LogicalHeight() const { return mLogicalH; }
     s32 TargetWidth() const { return mScreenW; }
@@ -74,6 +78,7 @@ class XboxD3D8Renderer : public IRenderer
     void ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f32* pDstH) const;
     void ApplyState(RTexture* pTex, u32 state);
     void ApplyClipRect();
+    void ClearScreen(D3DCOLOR colour);
     void Flush();
     void ReleaseTempTextures();
     void UpdateScreenSizeFromDevice();
@@ -83,6 +88,7 @@ class XboxD3D8Renderer : public IRenderer
     s32 mScreenH;
     s32 mLogicalW;
     s32 mLogicalH;
+    bool mKeepShape = false;
 
     RenderOptions mOptions;
     bool mInFrame;

@@ -12,7 +12,7 @@ release works. No game files or SDK files are included.
 
 INSTALL
   1. Fill data\ with your game files (see data\PUT_YOUR_GAME_FILES_HERE.txt).
-  2. Optional: edit cmdline.txt to set your name for online play.
+  2. Optional: cmdline.txt adds command line options (see ONLINE).
   3. FTP the reG2 folder to the console, for example E:\Games\reG2\, and
      launch default.xbe.
 
@@ -27,9 +27,12 @@ CONTROLS
 
 ONLINE
   MULTIPLAYER on the start menu, then Join game. It joins the public reG2
-  server. Your name comes from cmdline.txt (--name YOURNAME), since the
-  Xbox has no keyboard. Online works but is still slow on the Xbox; that's
-  the next thing being worked on.
+  server. To set your name, highlight Name and press A, then use the
+  d-pad: up and down change the letter, right adds a letter, left deletes
+  one. Press A to finish. The name is saved for next time. (--name YOURNAME
+  in cmdline.txt also works, until you type a name in the game.) Online
+  works but is still slow on the Xbox; that's the next thing being worked
+  on.
 
 PROBLEMS
   reG2.log beside default.xbe says what happened. Grab it over FTP once

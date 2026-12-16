@@ -3,6 +3,7 @@
 #pragma once
 
 #include "types.hpp"
+#include <stddef.h>
 
 namespace PortSettings
 {
@@ -57,6 +58,9 @@ enum Id
     kTouchControls,
     kTouchSize,
     kTouchOpacity,
+    kAspectRatio,
+    kGunEffects,
+    kBloodEffects,
     kCount,
     // Group titles in the pages' lists: the settings after one, up to the next, are under it.
     kSavesGroup,
@@ -83,6 +87,12 @@ extern const s32 kNumSoundSettings;
 
 // The port's menu texts in the language of the loaded text table, from their English text.
 const wchar_t* Translate(const wchar_t* pEnglish);
+// The same for a text formatting the number n: its plural form for n where the translation has them.
+const wchar_t* TranslatePlural(const wchar_t* pEnglish, s32 n);
+// A translated text's length at most (plural forms together); longer ones are cut.
+const size_t kMaxText = 200;
+// swprintf into pOut, cut to its size.
+void Format(wchar_t* pOut, size_t size, const wchar_t* pFormat, ...);
 
 // data\<code>.gxt is there: the 2004 freeware has only English and Spanish.
 bool LanguageInstalled(char code);
@@ -90,6 +100,8 @@ bool LanguageInstalled(char code);
 bool IsGroup(Id id);
 // In English, as the key to Translate; a group's title.
 const wchar_t* Name(Id id);
+// pOut holds kValueLength characters.
+const size_t kValueLength = 96;
 void Value(Id id, wchar_t* pOut);
 // The numeric settings, shown as sliders: false for the others.
 bool Range(Id id, s32* pMin, s32* pMax, s32* pValue);
@@ -108,6 +120,10 @@ bool LightEffects();
 bool AmbientOcclusion();
 // FIRE EFFECTS: HEAT HAZE (heat_haze.hpp), smoke and embers (fire_smoke.hpp).
 bool FireEffects();
+// GUN EFFECTS: gun smoke after long bursts and spent casings (gun_fx.hpp).
+bool GunEffects();
+// BLOOD EFFECTS: blood on cars, bloody tyre tracks and footprints, bullet stains (blood_effects.hpp).
+bool BloodEffects();
 
 // LIGHTING's DAY-NIGHT CYCLE (day_night.hpp), its CYCLE LENGTH in minutes and its START TIME, the hour a
 // level starts at.

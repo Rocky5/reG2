@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+extern volatile unsigned gXboxPresents; // xbox_crash.cpp: a game that stops presenting hangs
+
 namespace
 {
 inline bool IsPowerOfTwo(s32 n)
@@ -165,11 +167,30 @@ void XboxD3D8Renderer::Shutdown()
 
 void XboxD3D8Renderer::SetLogicalSize(s32 width, s32 height)
 {
-    if (width > 0 && height > 0)
+    if (width > 0 && height > 0 && (width != mLogicalW || height != mLogicalH))
     {
+        Flush();
         mLogicalW = width;
         mLogicalH = height;
+        ApplyClipRect();
     }
+}
+
+void XboxD3D8Renderer::SetKeepShape(bool keep)
+{
+    if (keep != mKeepShape)
+    {
+        Flush();
+        mKeepShape = keep;
+        ApplyClipRect();
+    }
+}
+
+f32 XboxD3D8Renderer::ScreenShape(s32 width, s32 height)
+{
+    static const bool sWide = (XGetVideoFlags() & XC_VIDEO_FLAGS_WIDESCREEN) != 0;
+    const f32 pixels = static_cast<f32>(width) / static_cast<f32>(height);
+    return pixels > 1.6f ? pixels : (sWide ? 16.0f / 9.0f : 4.0f / 3.0f);
 }
 
 void XboxD3D8Renderer::SetOptions(const RenderOptions& options)
@@ -432,7 +453,7 @@ void XboxD3D8Renderer::BeginScene()
         mDrawCalls = 0;
         EnsureSceneBegun();
         // Clear letterbox bars and frame to black if game hasn't cleared yet.
-        mDevice->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
+        ClearScreen(D3DCOLOR_XRGB(0, 0, 0));
     }
     else
     {
@@ -453,7 +474,7 @@ void XboxD3D8Renderer::ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f
     const f32 lh = static_cast<f32>(mLogicalH > 0 ? mLogicalH : 480);
 
     // If logical matches screen aspect closely (e.g. widescreen gameplay), fill full screen.
-    const f32 sAspect = sw / sh;
+    const f32 sAspect = mKeepShape ? ScreenShape(mScreenW, mScreenH) : sw / sh;
     const f32 lAspect = lw / lh;
     if (fabsf(sAspect - lAspect) < 0.02f)
     {
@@ -467,17 +488,25 @@ void XboxD3D8Renderer::ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f
     if (sAspect > lAspect)
     {
         *pDstH = sh;
-        *pDstW = sh * lAspect;
+        *pDstW = sw * lAspect / sAspect;
         *pDstX = (sw - *pDstW) * 0.5f;
         *pDstY = 0.0f;
     }
     else
     {
         *pDstW = sw;
-        *pDstH = sw / lAspect;
+        *pDstH = sh * sAspect / lAspect;
         *pDstX = 0.0f;
         *pDstY = (sh - *pDstH) * 0.5f;
     }
+}
+
+// The whole screen, the bars beside the picture too.
+void XboxD3D8Renderer::ClearScreen(D3DCOLOR colour)
+{
+    mDevice->SetScissors(0, FALSE, NULL);
+    mDevice->Clear(0, NULL, D3DCLEAR_TARGET, colour, 1.0f, 0);
+    ApplyClipRect();
 }
 
 void XboxD3D8Renderer::ApplyClipRect()
@@ -486,13 +515,22 @@ void XboxD3D8Renderer::ApplyClipRect()
     {
         return;
     }
-    if (!mClipActive)
-    {
-        mDevice->SetScissors(0, FALSE, NULL);
-        return;
-    }
     f32 dx, dy, dw, dh;
     ComputeViewportRect(&dx, &dy, &dw, &dh);
+    // Where the picture is: nothing is drawn on the bars beside it.
+    const s32 left = static_cast<s32>(dx + 0.5f), top = static_cast<s32>(dy + 0.5f);
+    const s32 right = static_cast<s32>(dx + dw + 0.5f), bottom = static_cast<s32>(dy + dh + 0.5f);
+    if (!mClipActive)
+    {
+        if (left <= 0 && top <= 0 && right >= mScreenW && bottom >= mScreenH)
+        {
+            mDevice->SetScissors(0, FALSE, NULL);
+            return;
+        }
+        D3DRECT rc = {left, top, right, bottom};
+        mDevice->SetScissors(1, FALSE, &rc);
+        return;
+    }
     const f32 sx = dw / static_cast<f32>(mLogicalW);
     const f32 sy = dh / static_cast<f32>(mLogicalH);
 
@@ -500,10 +538,10 @@ void XboxD3D8Renderer::ApplyClipRect()
     s32 y1 = static_cast<s32>(floorf(dy + mClipT * sy));
     s32 x2 = static_cast<s32>(ceilf(dx + mClipR * sx));
     s32 y2 = static_cast<s32>(ceilf(dy + mClipB * sy));
-    x1 = std::max<s32>(0, std::min<s32>(mScreenW, x1));
-    y1 = std::max<s32>(0, std::min<s32>(mScreenH, y1));
-    x2 = std::max<s32>(x1, std::min<s32>(mScreenW, x2));
-    y2 = std::max<s32>(y1, std::min<s32>(mScreenH, y2));
+    x1 = std::max<s32>(left, std::min<s32>(right, x1));
+    y1 = std::max<s32>(top, std::min<s32>(bottom, y1));
+    x2 = std::max<s32>(x1, std::min<s32>(right, x2));
+    y2 = std::max<s32>(y1, std::min<s32>(bottom, y2));
 
     D3DRECT rc;
     rc.x1 = x1;
@@ -688,7 +726,7 @@ void XboxD3D8Renderer::Clear(u8 r, u8 g, u8 b, s32 left, s32 top, s32 right, s32
     const bool full = (left <= 0 && top <= 0 && (right <= 0 || right >= mLogicalW) && (bottom <= 0 || bottom >= mLogicalH));
     if (full)
     {
-        mDevice->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(r, g, b), 1.0f, 0);
+        ClearScreen(D3DCOLOR_XRGB(r, g, b));
         return;
     }
 
@@ -802,6 +840,7 @@ void XboxD3D8Renderer::Present()
         mSceneBegun = false;
     }
     mDevice->Present(NULL, NULL, NULL, NULL);
+    gXboxPresents++;
     mInFrame = false;
 }
 
@@ -897,6 +936,7 @@ void XboxD3D8Renderer::PresentImage(const u8* pRgba, s32 width, s32 height)
     mDevice->EndScene();
     mSceneBegun = false;
     mDevice->Present(NULL, NULL, NULL, NULL);
+    gXboxPresents++;
     mInFrame = false;
 }
 

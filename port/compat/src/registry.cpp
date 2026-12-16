@@ -3,6 +3,8 @@
 // Keys and value names ignore case, as in the Windows registry.
 #include <windows.h>
 #include <SDL3/SDL.h>
+#include "../../src/languages.hpp"
+#include <algorithm>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +14,10 @@
 #include <vector>
 
 #undef fopen
+#if defined(GTA2_XBOX)
+// No current folder there: the file by itself is no path, port_fopen puts the game's folder before it.
+#define fopen port_fopen
+#endif
 
 namespace
 {
@@ -77,21 +83,21 @@ bool sDeferSaves;
 bool sUnsaved;
 bool sReadOnly;
 
-void Save()
+void SaveUnsaved();
+
+void Write()
 {
+    sUnsaved = false;
     if (sReadOnly)
     {
         return;
     }
-    if (sDeferSaves)
-    {
-        sUnsaved = true;
-        return;
-    }
-    sUnsaved = false;
     FILE* f = fopen(kFileName, "w");
     if (!f)
     {
+#if defined(GTA2_XBOX)
+        SDL_Log("Settings: cannot write %s", kFileName);
+#endif
         return;
     }
     for (auto& k : Keys())
@@ -125,6 +131,34 @@ void Save()
     }
     fclose(f);
 }
+
+#if defined(GTA2_XBOX)
+// A console is reset or switched off, never left, also with a menu open: a change is written once half a second has gone by
+// without another (port_RegistryTick, at each frame shown).
+Uint64 sChangedAt;
+
+void Save()
+{
+    static bool sAtExit;
+    if (!sAtExit)
+    {
+        sAtExit = true;
+        atexit(SaveUnsaved);
+    }
+    sUnsaved = true;
+    sChangedAt = SDL_GetTicks();
+}
+#else
+void Save()
+{
+    if (sDeferSaves)
+    {
+        sUnsaved = true;
+        return;
+    }
+    Write();
+}
+#endif
 
 Key& GetKey(const std::string& path)
 {
@@ -174,43 +208,67 @@ bool EnableMovieOnce()
     return true;
 }
 
-// Unless the stored language has its data\<code>.gxt: the system's first one there, else English, else
-// the first there. True if it changed the settings.
+// Unless the stored language has its data\<code>.gxt (a port language: its translation and e.gxt): the system's
+// first one there, else English, else the first there. True if it changed the settings.
 bool ChooseLanguage()
 {
     Key& option = GetKey("HKLM\\SOFTWARE\\DMA Design Ltd\\GTA2\\Option");
-    const auto installed = [](char code)
+    const auto installed = [](const std::string& code)
     {
+        if (code.size() > 1)
+        {
+            return PortLanguages::HasTranslation(code.c_str()) && GetFileAttributesA("data\\e.gxt") != INVALID_FILE_ATTRIBUTES;
+        }
         char path[] = "data\\?.gxt";
-        path[5] = code;
-        return code && strchr("efgisjr", code) && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+        path[5] = code.empty() ? 0 : code[0];
+        return path[5] && strchr("efgisjr", path[5]) && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
     };
     auto it = option.mValues.find("language");
-    if (it != option.mValues.end() && !it->second.second.mData.empty() && installed(it->second.second.mData[0]))
+    if (it != option.mValues.end() && !it->second.second.mData.empty())
     {
-        return false;
+        const auto& data = it->second.second.mData;
+        const std::string stored(data.begin(), std::find(data.begin(), data.end(), 0));
+        if (installed(stored))
+        {
+            return false;
+        }
     }
-    std::string order;
+    std::vector<std::string> order;
     if (SDL_Locale** ppLocales = SDL_GetPreferredLocales(NULL))
     {
         for (int i = 0; ppLocales[i]; i++)
         {
+            const char* pLanguage = ppLocales[i]->language;
             for (const char* pCode : {"ene", "frf", "deg", "iti", "ess"})
             {
-                if (strncmp(ppLocales[i]->language, pCode, 2) == 0)
+                if (strncmp(pLanguage, pCode, 2) == 0)
                 {
-                    order += pCode[2];
+                    order.push_back(std::string(1, pCode[2]));
                 }
+            }
+            for (const char* pCode : {"pl", "nl", "ru", "uk", "tr"})
+            {
+                if (strcmp(pLanguage, pCode) == 0)
+                {
+                    order.push_back(pCode);
+                }
+            }
+            if (strcmp(pLanguage, "pt") == 0)
+            {
+                order.push_back(ppLocales[i]->country && strcmp(ppLocales[i]->country, "BR") == 0 ? "pt_BR" : "pt_PT");
             }
         }
         SDL_free(ppLocales);
     }
-    for (const char code : order + "efgis")
+    for (const char* pCode : {"e", "f", "g", "i", "s"})
+    {
+        order.push_back(pCode);
+    }
+    for (const std::string& code : order)
     {
         if (installed(code))
         {
-            const char value[2] = {code, 0};
-            SetValue(option, "language", REG_SZ, value, sizeof(value));
+            SetValue(option, "language", REG_SZ, code.c_str(), static_cast<DWORD>(code.size() + 1));
             return true;
         }
     }
@@ -227,6 +285,9 @@ void Load()
     FILE* f = fopen(kFileName, "r");
     if (!f)
     {
+#if defined(GTA2_XBOX)
+        SDL_Log("Settings: no %s yet, starting with the defaults", kFileName);
+#endif
         SetDefaults();
         EnableMovieOnce();
         ChooseLanguage();
@@ -333,7 +394,7 @@ void SaveUnsaved()
     sDeferSaves = false;
     if (sUnsaved)
     {
-        Save();
+        Write();
     }
 }
 } // namespace
@@ -352,12 +413,19 @@ void port_FlushRegistry()
 {
     if (sUnsaved)
     {
-        const bool defer = sDeferSaves;
-        sDeferSaves = false;
-        Save();
-        sDeferSaves = defer;
+        Write();
     }
 }
+
+#if defined(GTA2_XBOX)
+void port_RegistryTick()
+{
+    if (sUnsaved && SDL_GetTicks() - sChangedAt >= 500)
+    {
+        Write();
+    }
+}
+#endif
 
 void port_DeferRegistrySaves(bool defer)
 {

@@ -3,6 +3,12 @@ project(gta2_port C CXX)
 if(ANDROID)
     # Reproducible: the build folder, named after a hash of the checkout's path by Gradle, mapped away for every target.
     add_compile_options(-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build)
+    # android/deps.sh's libraries, one prefix per ABI: Gradle passes the same arguments to every ABI's build.
+    set(GTA2_ANDROID_DEPS "" CACHE PATH "android/deps.sh's prefix")
+    if(GTA2_ANDROID_DEPS)
+        set(SDL3_DIR ${GTA2_ANDROID_DEPS}/${ANDROID_ABI}/lib/cmake/SDL3)
+        set(GTA2_SETUP_DEPS_DIR ${GTA2_ANDROID_DEPS}/${ANDROID_ABI} CACHE PATH "" FORCE)
+    endif()
 endif()
 
 # Fork build: one executable from the game sources, clang, 32 or 64-bit.
@@ -38,7 +44,7 @@ list(TRANSFORM lib_src PREPEND ${ROOT}/)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT EMSCRIPTEN)
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT EMSCRIPTEN AND NOT ANDROID)
     set(arch_flags -m32)
 endif()
 # No warnings, or only the 64 to 32-bit integer truncations, which build.sh checks in the Windows x64 build.
@@ -85,6 +91,23 @@ if(ANDROID)
     add_compile_options(-U_FORTIFY_SOURCE)
 endif()
 
+# languages.cpp embeds the translations (#embed, __has_embed): rebuilt when one changes or
+# one is added or removed, even with an old date (a list file is rewritten only when its list changes).
+file(GLOB PORT_TRANSLATIONS CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/resources/translations/*.txt)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/translations.list CONTENT "${PORT_TRANSLATIONS}")
+set_source_files_properties(src/languages.cpp PROPERTIES OBJECT_DEPENDS "${PORT_TRANSLATIONS};${CMAKE_BINARY_DIR}/translations.list")
+# The port's menu texts in each language (<code>_ui.txt) checked against the buffers they go through: the build fails
+# where one would be cut or would format other arguments than the English text (tools/ui_translations.py check).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/ui_translations.ok
+        COMMAND Python3::Interpreter ${CMAKE_CURRENT_LIST_DIR}/tools/ui_translations.py check
+        COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/ui_translations.ok
+        DEPENDS ${CMAKE_CURRENT_LIST_DIR}/tools/ui_translations.py ${PORT_TRANSLATIONS}
+            ${CMAKE_CURRENT_LIST_DIR}/src/settings.cpp ${CMAKE_CURRENT_LIST_DIR}/src/touch_controls.cpp)
+    add_custom_target(ui_translations_check ALL DEPENDS ${CMAKE_BINARY_DIR}/ui_translations.ok)
+endif()
+
 if(WIN32 AND GTA2_PORT_DIRECTX)
     include_directories(${CMAKE_CURRENT_LIST_DIR}/include ${ROOT}/Source ${ROOT})
 
@@ -95,7 +118,7 @@ if(WIN32 AND GTA2_PORT_DIRECTX)
     target_compile_definitions(binkw32 PRIVATE BUILD_BINK)
 
     add_executable(gta2 WIN32 ${lib_src} ${ROOT}/test.cpp ${ROOT}/StdAfx.cpp
-        src/debug_stubs.cpp src/menu.cpp src/options_menu.cpp src/pause_menu.cpp src/lights.cpp src/heat_haze.cpp src/fire_smoke.cpp src/shot_flash.cpp src/shadows.cpp src/settings.cpp src/game_hooks.cpp src/frame_loop.cpp src/interpolation.cpp src/view.cpp src/day_night.cpp src/ambient_occlusion.cpp src/twin_stick.cpp src/rumble.cpp src/ptr_slot.cpp src/saves.cpp src/explored.cpp src/autosave.cpp src/retry.cpp src/minimap.cpp src/minimap_data.cpp src/city_map.cpp src/png.cpp src/welcome.cpp src/prompts.cpp src/layout_checks.cpp src/port_globals.cpp src/rand/rand.cpp src/rand/particle.cpp src/pool/guard.cpp src/net_hooks.cpp src/player_names.cpp src/cd_scripts.cpp net/core/crc32.cpp ${CMAKE_CURRENT_LIST_DIR}/resources.rc)
+        src/debug_stubs.cpp src/menu.cpp src/options_menu.cpp src/pause_menu.cpp src/lights.cpp src/heat_haze.cpp src/fire_smoke.cpp src/shot_flash.cpp src/gun_fx.cpp src/blood_effects.cpp src/shadows.cpp src/settings.cpp src/cheats.cpp src/languages.cpp src/glyph_compose.cpp src/glyphs.cpp src/game_hooks.cpp src/frame_loop.cpp src/interpolation.cpp src/hud_screen.cpp src/view.cpp src/day_night.cpp src/ambient_occlusion.cpp src/twin_stick.cpp src/rumble.cpp src/ptr_slot.cpp src/saves.cpp src/explored.cpp src/autosave.cpp src/retry.cpp src/minimap.cpp src/minimap_data.cpp src/minimap_look.cpp src/minimap_threats.cpp src/city_map.cpp src/png.cpp src/welcome.cpp src/prompts.cpp src/layout_checks.cpp src/port_globals.cpp src/rand/rand.cpp src/rand/particle.cpp src/pool/guard.cpp src/net_hooks.cpp src/player_names.cpp src/cd_scripts.cpp net/core/crc32.cpp ${CMAKE_CURRENT_LIST_DIR}/resources.rc)
     target_link_libraries(gta2 PRIVATE mss32 binkw32
         ddraw dinput dxguid dplayx winmm ole32 oleaut32 user32 gdi32 advapi32 version shell32 comdlg32)
     target_link_options(gta2 PRIVATE -static -static-libgcc -static-libstdc++ -lpthread)
@@ -196,14 +219,18 @@ else()
 
     list(FILTER lib_src EXCLUDE REGEX "/Source/(NetPlay|NetUi)\\.cpp$")
     set(gta2_src ${lib_src} ${net_game_src} ${ROOT}/test.cpp ${ROOT}/StdAfx.cpp
-        src/debug_stubs.cpp src/menu.cpp src/options_menu.cpp src/pause_menu.cpp src/lights.cpp src/heat_haze.cpp src/fire_smoke.cpp src/shot_flash.cpp src/shadows.cpp src/settings.cpp src/game_hooks.cpp src/frame_loop.cpp src/interpolation.cpp src/view.cpp src/day_night.cpp src/ambient_occlusion.cpp src/twin_stick.cpp src/rumble.cpp src/ptr_slot.cpp src/saves.cpp src/explored.cpp src/autosave.cpp src/retry.cpp src/minimap.cpp src/minimap_data.cpp src/city_map.cpp src/png.cpp src/welcome.cpp src/prompts.cpp src/layout_checks.cpp src/port_globals.cpp src/rand/rand.cpp src/rand/particle.cpp src/pool/guard.cpp src/net_hooks.cpp src/player_names.cpp src/cd_scripts.cpp src/build_id.cpp ${compat_src})
+        src/debug_stubs.cpp src/menu.cpp src/options_menu.cpp src/pause_menu.cpp src/lights.cpp src/heat_haze.cpp src/fire_smoke.cpp src/shot_flash.cpp src/gun_fx.cpp src/blood_effects.cpp src/shadows.cpp src/settings.cpp src/cheats.cpp src/languages.cpp src/glyph_compose.cpp src/glyphs.cpp src/game_hooks.cpp src/frame_loop.cpp src/interpolation.cpp src/hud_screen.cpp src/view.cpp src/day_night.cpp src/ambient_occlusion.cpp src/twin_stick.cpp src/rumble.cpp src/ptr_slot.cpp src/saves.cpp src/explored.cpp src/autosave.cpp src/retry.cpp src/minimap.cpp src/minimap_data.cpp src/minimap_look.cpp src/minimap_threats.cpp src/city_map.cpp src/png.cpp src/welcome.cpp src/prompts.cpp src/layout_checks.cpp src/port_globals.cpp src/rand/rand.cpp src/rand/particle.cpp src/pool/guard.cpp src/net_hooks.cpp src/player_names.cpp src/cd_scripts.cpp src/build_id.cpp ${compat_src})
     if(ANDROID)
         # libmain.so, whose SDL_main SDLActivity runs (android/README.md), with the touch controls.
         add_library(gta2 SHARED ${gta2_src} src/touch_controls.cpp)
     else()
         add_executable(gta2 ${gta2_src})
     endif()
-    target_compile_definitions(gta2 PRIVATE GTA2_PORT_SDL GTA2_NET_PLAY)
+    target_compile_definitions(gta2 PRIVATE GTA2_PORT_SDL)
+    # A browser has no UDP sockets: no network play on the web.
+    if(NOT EMSCRIPTEN)
+        target_compile_definitions(gta2 PRIVATE GTA2_NET_PLAY)
+    endif()
     # The git commit, looked up at every build (the network game's join compares it); GTA2_COMMIT where git can't see the
     # source tree (the packages' containers)
     set(GTA2_COMMIT "$ENV{GTA2_COMMIT}" CACHE STRING "The git commit when git can't find it")
@@ -212,12 +239,36 @@ else()
             -P ${CMAKE_CURRENT_LIST_DIR}/git_commit.cmake)
     add_dependencies(gta2 reg2_commit)
     # Off in the Flatpak, which has no network access and updates itself, and on the web.
-    if(EMSCRIPTEN OR ANDROID)
+    if(EMSCRIPTEN)
         set(GTA2_UPDATE_CHECK OFF CACHE BOOL "" FORCE)
     endif()
-    option(GTA2_UPDATE_CHECK "Look for a newer release on GitHub at start, through curl or wget" ON)
+    option(GTA2_UPDATE_CHECK "Look for a newer release on GitHub at start, through the system's HTTPS client" ON)
     if(GTA2_UPDATE_CHECK)
+        # naett (3rdParty/naett/README.md), vendored: its warnings stay off.
+        file(GLOB naett_src ${CMAKE_CURRENT_LIST_DIR}/3rdParty/naett/src/*.c)
+        add_library(naett STATIC ${naett_src})
+        set_target_properties(naett PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        target_compile_options(naett PRIVATE -w)
+        target_include_directories(naett PUBLIC ${CMAKE_CURRENT_LIST_DIR}/3rdParty/naett)
+        if(WIN32)
+            target_link_libraries(naett PRIVATE winhttp)
+        elseif(APPLE)
+            target_link_libraries(naett PRIVATE "-framework Foundation")
+        elseif(ANDROID)
+            target_link_libraries(naett PRIVATE log)
+        else()
+            # libcurl is loaded at run time, so that the game starts without it; its headers are needed to build.
+            include(CheckIncludeFile)
+            check_include_file(curl/curl.h GTA2_HAVE_CURL_H)
+            if(NOT GTA2_HAVE_CURL_H)
+                message(FATAL_ERROR "The update check needs libcurl's headers (libcurl4-openssl-dev, libcurl-devel, curl), "
+                    "or -DGTA2_UPDATE_CHECK=OFF")
+            endif()
+            find_package(Threads REQUIRED)
+            target_link_libraries(naett PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+        endif()
         target_compile_definitions(gta2 PRIVATE GTA2_UPDATE_CHECK)
+        target_link_libraries(gta2 PRIVATE naett)
     endif()
     # reg2, not gta2: unpacked into a GTA2 folder, it must not replace the original's gta2.exe.
     set_target_properties(gta2 PROPERTIES OUTPUT_NAME reg2)
@@ -258,6 +309,9 @@ else()
         target_include_directories(gta2 PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include ${ROOT}/Source ${ROOT})
         target_link_libraries(gta2 PRIVATE user32 advapi32 version)
         target_link_options(gta2 PRIVATE -static -static-libgcc -static-libstdc++ -lpthread)
+        # 8 MB as on Linux, for the main thread and the threads made with the default size: 1 MB is Windows' default, and
+        # GL drivers (AMD's) and unshield (1 MB buffers on the stack, in the setup's thread) need more.
+        target_link_options(gta2 PRIVATE -Wl,--stack,8388608)
         # SDL3.dll with a shared SDL3; none with the packages' static one.
         set(dlls $<TARGET_RUNTIME_DLLS:gta2>)
         add_custom_command(TARGET gta2 POST_BUILD

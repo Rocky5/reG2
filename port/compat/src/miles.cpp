@@ -23,8 +23,20 @@ const int kOutRate = Miles3D_kRate;
 
 std::recursive_mutex& Lock()
 {
+#if defined(GTA2_XBOX)
+    // The Xbox's CRITICAL_SECTION is 4 bytes larger than libc++'s recursive_mutex: its owner would overwrite what
+    // follows, here the flag that says sLock is constructed, and each use would construct it again.
+    static struct
+    {
+        std::recursive_mutex mLock;
+        void* mOwner;
+    } sLock;
+    static_assert(sizeof(sLock) >= sizeof(CRITICAL_SECTION));
+    return sLock.mLock;
+#else
     static std::recursive_mutex sLock;
     return sLock;
+#endif
 }
 
 struct Sample

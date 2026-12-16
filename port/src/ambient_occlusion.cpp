@@ -103,6 +103,9 @@ void ClassifyRow(s32 y, u8 (*pRows)[kSize])
 
 void Update()
 {
+#if defined(GTA2_XBOX)
+    port_SetGameVerts(gTileVerts, gSpriteVerts); // also the beams' (gbh_api.cpp's DrawBeams), without ambient occlusion
+#endif
     if (!PortSettings::AmbientOcclusion())
     {
         // Off: the volume is read again from the map when it is turned back on.

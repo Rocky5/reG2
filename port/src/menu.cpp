@@ -1,4 +1,5 @@
 #include "menu.hpp"
+#include "cheats.hpp"
 #include "Draw.hpp"
 #include "Frontend.hpp"
 #include "Function.hpp"
@@ -10,6 +11,7 @@
 #include "registry.hpp"
 #include "settings.hpp"
 #include "TextTable.hpp"
+#include "languages.hpp"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -45,11 +47,13 @@ namespace PortMenu
 namespace
 {
 using PortSettings::Translate;
+using PortSettings::TranslatePlural;
 
 enum Page
 {
     kMainPage,
     kGamePage,
+    kCheatsPage,
     kGraphicsPage,
     kDisplayPage,
     kSoundPage,
@@ -68,6 +72,7 @@ enum Kind
 {
     kGoTo,
     kSetting,
+    kCheat,
     kBinding,
     kDefaultKeys,
     kBack,
@@ -86,13 +91,13 @@ enum Kind
 struct Item
 {
     Kind mKind;
-    s32 mArg; // page, setting or control; 1 for a BACK named CANCEL, or a QUIT GAME named QUIT
+    s32 mArg; // page, setting, cheat or control; 1 for a BACK named CANCEL, or a QUIT GAME named QUIT
     bool mGap; // set apart from the item above
     const wchar_t* mTitle; // its group's title above it, in English, NULL if none
 };
 
 const s32 kMaxItems = 21;
-const wchar_t* const kTitles[kNumPages] = {L"OPTIONS", L"GAME", L"GRAPHICS", L"DISPLAY", L"SOUND", L"CONTROLS", L"STATISTICS",
+const wchar_t* const kTitles[kNumPages] = {L"OPTIONS", L"GAME", L"CHEATS", L"GRAPHICS", L"DISPLAY", L"SOUND", L"CONTROLS", L"STATISTICS",
                                            L"MISSION TRANSCRIPT", L"MAP", L"LOAD GAME", L"LOAD GAME", L"QUIT GAME", L"PLAYERS"};
 
 // The game's 12 controls; SCORES: held, a network game's scoreboard (compat/src/pad.cpp), its pad input Back; then the
@@ -127,7 +132,18 @@ const s32 kPadDown = 227;
 const s32 kMouseCode = 0x100;
 const s32 kWheelUpCode = 0x110;
 
-// A binding's columns, KEYBOARD alone without SDL.
+// A binding's columns, KEYBOARD alone without SDL, GAMEPAD alone on the Xbox.
+#if defined(GTA2_XBOX)
+enum Column
+{
+    kPadColumn,
+    kKeyColumn,
+    kAltColumn,
+    kNumColumns,
+};
+const s32 kColumns = 1;
+const wchar_t* const kColumnNames[kNumColumns] = {L"GAMEPAD", L"KEYBOARD", L"ALTERNATE"};
+#else
 enum Column
 {
     kKeyColumn,
@@ -141,13 +157,14 @@ const s32 kColumns = kNumColumns;
 const s32 kColumns = 1;
 #endif
 const wchar_t* const kColumnNames[kNumColumns] = {L"KEYBOARD", L"ALTERNATE", L"GAMEPAD"};
+#endif
 // A save's line: its kind, then its money, jobs and date under their headings.
 const s32 kSaveColumns = 3;
 const wchar_t* const kSaveHeadings[kSaveColumns] = {L"MONEY", L"JOBS", L"DATE"};
 // What the kind's column leaves of the page, a job's title cut to fit.
 f32 sSaveNameWidth = 200;
 const s32 kMaxTexts = 4;
-const s32 kTextLength = 64;
+const s32 kTextLength = PortSettings::kValueLength;
 
 // The frontend's user sprites: arrows.
 const s16 kLeftArrowSprite = 37;
@@ -192,6 +209,7 @@ struct KeyName
     wchar_t mName[24];
 };
 std::vector<KeyName> sKeyNames;
+u32 sKeyNamesGeneration;
 
 // A page of settings, each group's title over its first one, then BACK. A group without settings shows nothing.
 s32 SettingsPage(Item* pItems, const PortSettings::Id* pIds, s32 count)
@@ -270,6 +288,16 @@ s32 Items(Page page, Item* pItems)
             break;
         case kGamePage:
             return SettingsPage(pItems, PortSettings::kGameSettings, PortSettings::kNumGameSettings);
+        case kCheatsPage:
+            for (s32 i = 0; i < PortCheats::kCount; i++)
+            {
+                if (i != PortCheats::kUnlockLevels || !inGame)
+                {
+                    pItems[n++] = Item{kCheat, i, false};
+                }
+            }
+            pItems[n++] = Item{kBack, 0, true};
+            break;
         case kGraphicsPage:
             return SettingsPage(pItems, PortSettings::kGraphicsSettings, PortSettings::kNumGraphicsSettings);
         case kDisplayPage:
@@ -333,6 +361,8 @@ const wchar_t* EnglishName(const Item& item)
             return kTitles[item.mArg];
         case kSetting:
             return PortSettings::Name(static_cast<PortSettings::Id>(item.mArg));
+        case kCheat:
+            return PortCheats::Name(static_cast<PortCheats::Id>(item.mArg));
         case kBinding:
             return kControlNames[item.mArg];
         case kDefaultKeys:
@@ -390,7 +420,7 @@ const wchar_t* ItemName(const Item& item)
     if (pSave && pSave->mKind == PortSaves::kRetry && pSave->mCheckpoint == PortSaves::kBeforeJob &&
         JobTitle(pSave->mJob, title, GTA2_COUNTOF(title)))
     {
-        swprintf(sName, Translate(L"BEFORE: %ls"), title);
+        PortSettings::Format(sName, kTextLength, Translate(L"BEFORE: %ls"), title);
         FitText(sName, sSaveNameWidth);
         return sName;
     }
@@ -398,7 +428,7 @@ const wchar_t* ItemName(const Item& item)
     // MAP with the key that opens it in game, but for the pad, as the hints.
     if (item.mKind == kGoTo && item.mArg == kMapPage && !PadMode())
     {
-        swprintf(sName, Translate(L"MAP (%lc)"), KeyCap(DIK_M));
+        PortSettings::Format(sName, kTextLength, Translate(L"MAP (%lc)"), KeyCap(DIK_M));
         return sName;
     }
 #endif
@@ -413,6 +443,7 @@ void LoadKeyNames()
     char path[64];
     sprintf(path, "data\\keyboard\\%s_kb.cfg", kFiles[layout >= 0 && layout < 7 ? layout : 0]);
     sKeyNames.clear();
+    sKeyNamesGeneration = PortLanguages::Generation();
     FILE* f = fopen(path, "rb");
     if (!f)
     {
@@ -434,6 +465,22 @@ void LoadKeyNames()
         }
     }
     fclose(f);
+    // The port's languages: their names for the keys, kn_<DirectInput code in hex> in <code>_ui.txt.
+    if (gText_0x14 && PortLanguages::Translated(gText_0x14))
+    {
+        sKeyNames.resize(256);
+        for (s32 dik = 0; dik < 256; dik++)
+        {
+            char key[8];
+            snprintf(key, sizeof(key), "kn_%02X", dik);
+            if (const wchar_t* pName = PortLanguages::OwnText(gText_0x14, key))
+            {
+                wcsncpy(sKeyNames[dik].mName, pName, GTA2_COUNTOF(sKeyNames[dik].mName) - 1);
+                sKeyNames[dik].mName[GTA2_COUNTOF(sKeyNames[dik].mName) - 1] = 0;
+                gText_0x14->StrToUpper(sKeyNames[dik].mName);
+            }
+        }
+    }
 }
 
 void KeyName(s32 dik, wchar_t* pOut)
@@ -454,7 +501,7 @@ void KeyName(s32 dik, wchar_t* pOut)
     }
     else
     {
-        swprintf(pOut, Translate(L"KEY %d"), dik);
+        PortSettings::Format(pOut, kTextLength, Translate(L"KEY %d"), dik);
     }
 }
 
@@ -463,7 +510,7 @@ void PadName(s32 code, wchar_t* pOut)
     static const wchar_t* const kDirections[] = {L"LEFT", L"RIGHT", L"UP", L"DOWN"};
     if (code >= kPadLeft && code <= kPadDown)
     {
-        wcscpy(pOut, Translate(kDirections[code - kPadLeft]));
+        PortSettings::Format(pOut, kTextLength, L"%ls", Translate(kDirections[code - kPadLeft]));
     }
     else
     {
@@ -476,13 +523,13 @@ void AltName(s32 code, wchar_t* pOut)
 {
     if (code >= kWheelUpCode)
     {
-        swprintf(pOut, L"%ls %ls", Translate(L"WHEEL"), code == kWheelUpCode ? L"+" : L"-");
+        PortSettings::Format(pOut, kTextLength, Translate(L"WHEEL %ls"), code == kWheelUpCode ? L"+" : L"-");
     }
     else if (code > kMouseCode)
     {
         // SDL's buttons 1 to 5 are left, middle, right, back and forward: mouse 1, 3, 2, 4, 5.
         const s32 button = code - kMouseCode;
-        swprintf(pOut, L"%ls %d", Translate(L"MOUSE"), button == 2 ? 3 : (button == 3 ? 2 : button));
+        PortSettings::Format(pOut, kTextLength, Translate(L"MOUSE %d"), button == 2 ? 3 : (button == 3 ? 2 : button));
     }
     else if (code > 0)
     {
@@ -606,7 +653,7 @@ void GoTo(Page page)
 {
     if (page == kControlsPage)
     {
-        sColumn = PadMode() ? kPadColumn : kKeyColumn;
+        sColumn = kColumns == 1 ? 0 : (PadMode() ? kPadColumn : kKeyColumn);
     }
     sPage = page;
     // LOAD GAME's question on CANCEL, as the frontend's; QUIT GAME's choices on CANCEL if SAVE AND QUIT is greyed.
@@ -628,6 +675,8 @@ Result Back()
 f32 sScale;
 f32 sLeft;
 f32 sTop;
+// How far past the layout's 640 wide area the screen reaches on each side (a wide screen in game), less a margin.
+f32 sRoom;
 
 Fix16 Fx(f32 v)
 {
@@ -774,6 +823,10 @@ bool IsEnabled(const Item& item)
     {
         return !sQuitBlocked;
     }
+    if (item.mKind == kCheat)
+    {
+        return PortCheats::Enabled(static_cast<PortCheats::Id>(item.mArg));
+    }
     return item.mKind != kSetting || PortSettings::Enabled(static_cast<PortSettings::Id>(item.mArg));
 }
 
@@ -789,7 +842,7 @@ void DrawRequirement(const Item& item, f32 x, f32 y)
     wchar_t text[64];
     const wchar_t* pName = requirement == PortSettings::kLighting ? L"DAY-NIGHT CYCLE"
                                                                   : (requirement == PortSettings::kControls ? L"TWIN STICK" : PortSettings::Name(requirement));
-    swprintf(text, L"%ls %ls", Translate(L"NEEDS"), Translate(pName));
+    PortSettings::Format(text, GTA2_COUNTOF(text), Translate(L"NEEDS %ls"), Translate(pName));
     Text(text, x, y, MenuFont());
 }
 
@@ -842,7 +895,7 @@ void DateText(long long fileTime, wchar_t* pOut, bool underHeading = false)
     const long long days = (static_cast<long long>(Midnight(today)) - Midnight(local) + 43200) / 86400;
     if (days >= 2)
     {
-        swprintf(pOut, Translate(L"%d DAYS AGO"), static_cast<int>(days));
+        PortSettings::Format(pOut, kTextLength, TranslatePlural(L"%d DAYS AGO", static_cast<s32>(days)), static_cast<int>(days));
     }
     else if (days == 0 && underHeading)
     {
@@ -850,7 +903,7 @@ void DateText(long long fileTime, wchar_t* pOut, bool underHeading = false)
     }
     else
     {
-        swprintf(pOut, L"%ls %d:%02d", Translate(days == 1 ? L"YESTERDAY" : L"TODAY"), local.tm_hour, local.tm_min);
+        PortSettings::Format(pOut, kTextLength, Translate(days == 1 ? L"YESTERDAY %d:%02d" : L"TODAY %d:%02d"), local.tm_hour, local.tm_min);
     }
 }
 
@@ -860,11 +913,11 @@ void AgeText(long long fileTime, wchar_t* pOut)
     const long long age = static_cast<long long>(time(NULL)) - fileTime;
     if (fileTime >= 0 && age < 60)
     {
-        wcscpy(pOut, Translate(L"JUST NOW"));
+        PortSettings::Format(pOut, kTextLength, L"%ls", Translate(L"JUST NOW"));
     }
     else if (fileTime >= 0 && age < 3600)
     {
-        swprintf(pOut, Translate(L"%d MIN AGO"), static_cast<int>(age / 60));
+        PortSettings::Format(pOut, kTextLength, TranslatePlural(L"%d MIN AGO", static_cast<s32>(age / 60)), static_cast<int>(age / 60));
     }
     else
     {
@@ -953,7 +1006,7 @@ s32 RetryRows(wchar_t (*pTexts)[kTextLength])
     }
     else
     {
-        swprintf(pTexts[0], Translate(sRestart ? L"RESTART: %ls" : L"RETRY: %ls"), title);
+        PortSettings::Format(pTexts[0], kTextLength, Translate(sRestart ? L"RESTART: %ls" : L"RETRY: %ls"), title);
         // Too wide: two rows, split in the title.
         const s32 titleStart = static_cast<s32>(wcslen(pTexts[0]) - wcslen(title));
         const s32 from = titleStart > 0 ? titleStart - 1 : 0;
@@ -973,12 +1026,11 @@ s32 RetryRows(wchar_t (*pTexts)[kTextLength])
     {
         wcscat(pDetails, L"   ");
     }
-    wchar_t text[kTextLength];
-    MoneyText(sRetryMoney, text);
-    wcscat(pDetails, text);
-    wcscat(pDetails, L"   ");
-    AgeText(sRetryTime, text);
-    wcscat(pDetails, text);
+    wchar_t money[kTextLength], age[kTextLength];
+    MoneyText(sRetryMoney, money);
+    AgeText(sRetryTime, age);
+    const size_t used = wcslen(pDetails);
+    PortSettings::Format(pDetails + used, kTextLength - used, L"%ls   %ls", money, age);
     return rows + 1;
 }
 
@@ -1008,6 +1060,11 @@ void ItemValues(const Item& item, wchar_t (*pTexts)[kTextLength])
     {
         PortSettings::Value(static_cast<PortSettings::Id>(item.mArg), pTexts[0]);
     }
+    else if (item.mKind == kCheat)
+    {
+        PortSettings::Format(pTexts[0], kTextLength, L"%ls",
+                             Translate(PortCheats::On(static_cast<PortCheats::Id>(item.mArg)) ? L"ON" : L"OFF"));
+    }
     else if (item.mKind == kRadio)
     {
         wcsncpy(pTexts[0], sRadio, kTextLength - 1);
@@ -1015,15 +1072,14 @@ void ItemValues(const Item& item, wchar_t (*pTexts)[kTextLength])
     }
     else if (item.mKind == kBinding)
     {
-        KeyName(GetKey(item.mArg), pTexts[kKeyColumn]);
-        for (s32 c = kAltColumn; c < kColumns; c++)
+        for (s32 c = 0; c < kColumns; c++)
         {
             const s32 binding = GetBinding(c, item.mArg);
-            c == kAltColumn ? AltName(binding, pTexts[c]) : PadName(binding, pTexts[c]);
+            c == kKeyColumn ? KeyName(binding, pTexts[c]) : (c == kAltColumn ? AltName(binding, pTexts[c]) : PadName(binding, pTexts[c]));
         }
         if (sCapturing == item.mArg)
         {
-            wcscpy(pTexts[sColumn], Translate(L"PRESS"));
+            PortSettings::Format(pTexts[sColumn], kTextLength, L"%ls", Translate(L"PRESS"));
         }
     }
 }
@@ -1121,9 +1177,9 @@ void DrawTitle(const wchar_t* pTitle, f32 x, f32 y, f32 right)
 void DrawHelp(const wchar_t* pText, f32 x, f32 y, f32 left, f32 right, bool dim = true)
 {
     const s16 font = MenuFont();
-    wchar_t first[96];
-    wcsncpy(first, pText, 95);
-    first[95] = 0;
+    wchar_t first[PortSettings::kMaxText + 1];
+    wcsncpy(first, pText, PortSettings::kMaxText);
+    first[PortSettings::kMaxText] = 0;
     const wchar_t* pSecond = L"";
     const s32 split = Width(pText, font) > right - x ? BalancedSplit(first, 0) : -1;
     if (split >= 0)
@@ -1139,7 +1195,7 @@ void DrawHelp(const wchar_t* pText, f32 x, f32 y, f32 left, f32 right, bool dim 
 
 void GetLayout(Layout* pLayout)
 {
-    if (sKeyNames.empty())
+    if (sKeyNames.empty() || sKeyNamesGeneration != PortLanguages::Generation())
     {
         LoadKeyNames();
     }
@@ -1176,10 +1232,11 @@ void GetLayout(Layout* pLayout)
     for (s32 i = 0; i < (saves ? sNumSaves : count); i++)
     {
         const Item item = saves ? Item{kSave, i, false} : pItems[i];
-        if (item.mKind == kSetting || item.mKind == kBinding || item.mKind == kSave || item.mKind == kRadio)
+        if (item.mKind == kSetting || item.mKind == kCheat || item.mKind == kBinding || item.mKind == kSave || item.mKind == kRadio)
         {
             ItemValues(item, texts);
-            nameWidth = Max(nameWidth, Width(ItemName(item), normal));
+            // As wide as when selected: the red font is wider.
+            nameWidth = Max(nameWidth, TextAt(ItemName(item), 0, 0, normal, true, false, false));
             for (s32 c = 0; c < columns; c++)
             {
                 widths[c] = Max(widths[c], (c ? 0 : TextOffset(item)) + Width(texts[c], normal));
@@ -1191,7 +1248,7 @@ void GetLayout(Layout* pLayout)
     const f32 x = controls ? 80.0f : (saves ? 40.0f : (centred ? 320 - Width(ItemName(pItems[0]), normal) / 2 : 140.0f));
     f32 columnX[kNumColumns];
     f32 right;
-    // Narrower gaps for a page wider than the screen even moved left.
+    // Narrower gaps for a page wider than the screen even moved left (into a wide screen's sides in game).
     for (f32 gap = controls ? 16.0f : 24.0f; gap >= 8; gap -= 4)
     {
         columnX[0] = Max(controls ? 260.0f : (saves ? 0.0f : 360.0f), x + nameWidth + gap);
@@ -1200,14 +1257,14 @@ void GetLayout(Layout* pLayout)
             columnX[c] = columnX[c - 1] + widths[c - 1] + gap;
         }
         right = columnX[columns - 1] + widths[columns - 1];
-        if (right - (x - 20) <= 630)
+        if (right - (x - 20) <= 630 + 2 * sRoom)
         {
             break;
         }
     }
-    // Inside the frontend's screen: the page moves left, down to x 20.
-    f32 shift = right - 630;
-    shift = shift < 0 ? 0 : (shift > x - 20 ? x - 20 : shift);
+    // Inside the frontend's screen: the page moves left, down to x 20 (less the room on a wide screen).
+    f32 shift = right - 630 - sRoom;
+    shift = shift < 0 ? 0 : (shift > x - 20 + sRoom ? x - 20 + sRoom : shift);
 
     pLayout->mCount = count;
     pLayout->mControls = controls;
@@ -1225,7 +1282,7 @@ void GetLayout(Layout* pLayout)
     for (s32 i = 0; i < count; i++)
     {
         const PortSettings::Id id = static_cast<PortSettings::Id>(pItems[i].mArg);
-        help = help || (pItems[i].mKind == kSetting && (PortSettings::Help(id) || PortSettings::Requirement(id) != PortSettings::kCount));
+        help = help || pItems[i].mKind == kCheat || (pItems[i].mKind == kSetting && (PortSettings::Help(id) || PortSettings::Requirement(id) != PortSettings::kCount));
     }
     const f32 lowest = port_GameRunning() ? kHintsY - kLineStep : kHintsY;
     // The controls page closer, its last line above the frontend's left logo.
@@ -1389,7 +1446,7 @@ void DrawHints(f32 y)
     const Hint kCapture[] = {{{cancel, kNoGlyph}, pad && padColumn ? L"BACK" : L"ESC", L"CANCEL"},
                              {{PortPrompts::kKeyDelete, kNoGlyph}, L"DEL", L"CLEAR"}};
     const bool capturing = sCapturing >= 0;
-    const s32 count = capturing && sColumn == kKeyColumn ? 1 : (!capturing && sPage == kSavesPage && !touch ? 3 : 2);
+    const s32 count = capturing && (sColumn == kKeyColumn || kColumns == 1) ? 1 : (!capturing && sPage == kSavesPage && !touch ? 3 : 2);
     DrawHintRow(capturing ? kCapture : kNavigate, count, y);
 }
 
@@ -1750,6 +1807,11 @@ Result HandleInput(Input input)
                 PortSettings::Change(static_cast<PortSettings::Id>(item.mArg), input == kLeft ? -1 : 1);
                 return input == kLeft ? kLowered : kRaised;
             }
+            if (item.mKind == kCheat)
+            {
+                PortCheats::Toggle(static_cast<PortCheats::Id>(item.mArg));
+                return input == kLeft ? kLowered : kRaised;
+            }
 #if defined(GTA2_PORT_SDL)
             if (item.mKind == kBinding)
             {
@@ -1775,6 +1837,13 @@ Result HandleInput(Input input)
                         return kNothing;
                     }
                     PortSettings::Change(static_cast<PortSettings::Id>(item.mArg), 1);
+                    return kRaised;
+                case kCheat:
+                    if (!IsEnabled(item))
+                    {
+                        return kNothing;
+                    }
+                    PortCheats::Toggle(static_cast<PortCheats::Id>(item.mArg));
                     return kRaised;
                 case kBinding:
 #if defined(GTA2_PORT_SDL)
@@ -1890,6 +1959,7 @@ Result HandleMouse(f32 scale, f32 left, f32 top)
     int rightClicks;
     int wheel;
     const bool moved = port_TakeMouse(&frameX, &frameY, &leftClicks, &rightClicks, &wheel);
+    sRoom = Max(0, left / scale - 10);
     if (sCapturing >= 0)
     {
         // The right button cancels, but binds as a second key.
@@ -1976,6 +2046,7 @@ const wchar_t* Title()
 
 void Draw(f32 scale, f32 left, f32 top, bool panel)
 {
+    sRoom = Max(0, left / scale - 10);
     sScale = scale;
     sLeft = left;
     sTop = top;
@@ -2043,12 +2114,18 @@ void Draw(f32 scale, f32 left, f32 top, bool panel)
             DrawSlider(slider, layout.mColumnX[0], y, selected, dim);
         }
         const f32 valueX = layout.mColumnX[0] + TextOffset(item);
-        Text(texts[0], valueX, y, normal, selected, dim);
+        // The first column's text, but a pad's input with the columns below.
+        const bool padFirst = item.mKind == kBinding && kPadColumn == 0;
+        if (!padFirst)
+        {
+            Text(texts[0], valueX, y, normal, selected, dim);
+        }
         if (selected && dim && item.mKind == kSetting)
         {
             DrawRequirement(item, Max(layout.mX, helpLeft), underPage);
         }
         const wchar_t* pHelp = item.mKind == kSetting ? PortSettings::Help(static_cast<PortSettings::Id>(item.mArg)) : NULL;
+        pHelp = item.mKind == kCheat ? PortCheats::Help(static_cast<PortCheats::Id>(item.mArg)) : pHelp;
         // QUIT GAME's choices: why SAVE AND QUIT is greyed, what QUIT loses.
         const wchar_t* pLost = L"PROGRESS SINCE YOUR LAST SAVE WILL BE LOST";
         pHelp = item.mKind == kSaveAndQuit ? sQuitBlocked : (item.mKind == kQuit && item.mArg && !sNetwork ? pLost : pHelp);
@@ -2056,7 +2133,7 @@ void Draw(f32 scale, f32 left, f32 top, bool panel)
         {
             DrawHelp(Translate(pHelp), Max(layout.mX, helpLeft), underPage, helpLeft, helpRight);
         }
-        for (s32 c = 1; c < layout.mColumns && (item.mKind == kBinding || item.mKind == kSave); c++)
+        for (s32 c = padFirst ? 0 : 1; c < layout.mColumns && (item.mKind == kBinding || item.mKind == kSave); c++)
         {
             // A pad button's picture, as printed on the pad used last; the directions in words.
             const s32 code = item.mKind == kBinding && c == kPadColumn && sCapturing != item.mArg ? GetBinding(c, item.mArg) : -1;
@@ -2074,7 +2151,7 @@ void Draw(f32 scale, f32 left, f32 top, bool panel)
             Sprite(kArrowSprite, layout.mColumnX[sColumn] - 12, y + 6);
         }
         // RADIO's arrows whatever the input, as its previous and next.
-        if (selected && ((item.mKind == kSetting && !dim && MouseMode()) || item.mKind == kRadio))
+        if (selected && (((item.mKind == kSetting || item.mKind == kCheat) && !dim && MouseMode()) || item.mKind == kRadio))
         {
             Sprite(kLeftArrowSprite, layout.mColumnX[0] - kArrowGap, y + 6);
             Sprite(kArrowSprite, valueX + Width(texts[0], normal) + kArrowGap, y + 6);

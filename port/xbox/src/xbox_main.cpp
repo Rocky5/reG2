@@ -36,6 +36,7 @@ static void LoadXboxCmdline(std::vector<std::string>& args)
 int __cdecl main(int argc, char** argv)
 {
     port_StartLog(argc, argv);
+    port_InstallCrashHandler();
 
     std::vector<std::string> args;
     for (int i = 1; i < argc; i++)

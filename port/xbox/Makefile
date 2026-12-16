@@ -7,6 +7,7 @@ OXDK_DIR      ?= $(HOME)/OXDK
 XBE_TITLE      = reG2
 XBE_NAME       = Grand Theft Auto 2 (reG2)
 XBE_MODE       = RETAIL
+XBE_TITLEID    = 47544132   # "GTA2" in ASCII
 XBE_LIMIT64MB ?= no
 OXDK_LIBCXX    = 1
 OUTPUT_DIR     = build/app_obj
@@ -52,6 +53,7 @@ XBOX_SRCS := \
 	src/xbox_window.cpp \
 	src/xbox_crt.cpp \
 	src/xbox_log.cpp \
+	src/xbox_crash.cpp \
 	src/xbox_kernel_extra.cpp \
 	src/xbox_guids.cpp \
 	src/xbox_libcxx_extra.cpp \
@@ -90,7 +92,10 @@ REG2_INCLUDES := \
 	-I$(REG2_DIR)/Source \
 	-I$(REG2_DIR)
 
+# NDEBUG as in the other ports' release builds: some of the game's asserts check a pointer before it is set (CarAI.cpp,
+# a police car near its target) and a failed assert stops the console.
 REG2_DEFINES := \
+	-DNDEBUG \
 	-DGTA2_XBOX \
 	-DGTA2_PORT \
 	-DGTA2_PORT_SDL \
@@ -125,6 +130,10 @@ LIBS := $(SDL3_LIB)
 
 # Extra kernel import used by RXDK-SDL3's SDL_SYS_DelayNS.
 LDFLAGS += /alternatename:__imp__KeDelayExecutionThread=__imp__KeDelayExecutionThread@12
+
+# lld-link (20 and 22) crashes writing reG2.exe with XDK 5849's d3d8.lib and dsound.lib, whose zero-initialised data
+# sits in their own BSS sections. Folding those into .bss links; the data stays zero-initialised as before.
+LDFLAGS += /merge:D3D_URW=.bss /merge:DSOUND_URW=.bss
 
 include $(OXDK_DIR)/oxdk.mk
 

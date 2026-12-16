@@ -202,6 +202,16 @@ BOOL WINAPI PeekMessageA(MSG* pMsg, HWND, UINT, UINT, UINT flags)
     return TRUE;
 }
 
+// The game waits here when it has nothing to do before the next message. The timeout keeps the pad polled (PeekMessageA).
+BOOL WINAPI WaitMessage()
+{
+    if (Queue().empty())
+    {
+        SDL_WaitEventTimeout(NULL, 10);
+    }
+    return TRUE;
+}
+
 BOOL WINAPI TranslateMessage(const MSG*)
 {
     return TRUE;

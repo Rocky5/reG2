@@ -3313,6 +3313,12 @@ void ScriptThread::IsOnScreen()
                 FatalError(Gta2Error::LineAccessingCraneThatHasntBeenCreated, "C:\\Splitting\\Gta2\\Source\\miss2.cpp", 0x1399, static_cast<u16>(gBasePtr->mCmdThis));
             }
 
+#if defined(GTA2_PORT)
+            // Port: a crane is seen by its base, the area it picks cars up from: its rotor can be off screen while it
+            // takes a car, and Sink or Swim then never sees the car sink (reG2 issue 155). A replay keeps the rotor.
+            onScreen = gGame_0x40->IsSpriteInAnyPlayerView(PortReplaying() ? pPointer->mCrane->GetRotorSprite() : pPointer->mCrane->mCraneBaseObj->mSprite,
+                                                           gBasePtr->mType == SCRCMD_IS_ITEM_ONSCREEN ? 1 : 0);
+#else
             if (gBasePtr->mType == SCRCMD_IS_ITEM_ONSCREEN)
             {
                 Sprite* pSprite = pPointer->mCrane->GetRotorSprite();
@@ -3323,6 +3329,7 @@ void ScriptThread::IsOnScreen()
                 Sprite* pSprite = pPointer->mCrane->GetRotorSprite();
                 onScreen = gGame_0x40->IsSpriteInAnyPlayerView(pSprite, 0);
             }
+#endif
 
             break;
         default:
@@ -7754,6 +7761,13 @@ MATCH_FUNC(0x5119a0)
 void ScriptThread::launch_mission(SCR_CMD_HEADER* pCmd, const char_type* pMissionName)
 {
 #if defined(GTA2_PORT)
+    // Port: jobs share one script area: one loaded over a running one resets its variables (its cars NULL, a
+    // crash). The original's scripts never launch two at once.
+    if (!PortRetry::CanLaunchJob())
+    {
+        ScriptThread::Next(pCmd);
+        return;
+    }
     // Port: RETRY JOBS, the checkpoint written as a job is launched, before anything marks it started.
     PortRetry::BeforeStart(PortSaves::kBeforeJob, pCmd);
 #endif
@@ -7766,6 +7780,9 @@ void ScriptThread::launch_mission(SCR_CMD_HEADER* pCmd, const char_type* pMissio
 #endif
     strcpy(mStr, pMissionName);
     ScriptThread::Gosub(pCmd, cmd_next);
+#if defined(GTA2_PORT)
+    PortRetry::JobLaunched(this);
+#endif
 }
 
 MATCH_FUNC(0x511a00)

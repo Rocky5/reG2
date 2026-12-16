@@ -1,2 +1,2 @@
 #pragma once
-#define GTA2_COMMIT "c075437b26"
+#define GTA2_COMMIT "93de89380a"

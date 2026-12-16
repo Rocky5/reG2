@@ -329,6 +329,7 @@ BOOL WINAPI port_DestroyWindow(HWND h);
 LRESULT WINAPI port_DefWindowProcA(HWND h, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT WINAPI port_CallWindowProcA(WNDPROC proc, HWND h, UINT msg, WPARAM wParam, LPARAM lParam);
 BOOL WINAPI port_PeekMessageA(MSG* pMsg, HWND h, UINT filterMin, UINT filterMax, UINT flags);
+BOOL WINAPI port_WaitMessage();
 BOOL WINAPI port_TranslateMessage(const MSG* pMsg);
 LRESULT WINAPI port_DispatchMessageA(const MSG* pMsg);
 BOOL WINAPI port_PostMessageA(HWND h, UINT msg, WPARAM wParam, LPARAM lParam);
