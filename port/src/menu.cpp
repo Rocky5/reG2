@@ -1166,6 +1166,13 @@ void DrawTitle(const wchar_t* pTitle, f32 x, f32 y, f32 right)
     wchar_t text[kTextLength];
     wcsncpy(text, pTitle, kTextLength - 1);
     text[kTextLength - 1] = 0;
+#if defined(GTA2_XBOX)
+    // There the menu's own red (a chosen line's), plain red: the small font's red and white edges, scaled to 720 lines,
+    // look ragged.
+    const f32 redWidth = TextAt(text, x, y, MenuFont(), true, false, true);
+    Rect(x + redWidth + 6, y + kTitleRuleY, right, y + kTitleRuleY + 1, 0x7A1A1A);
+    return;
+#endif
     DrawString(text, Fx(sLeft + x * sScale), Fx(sTop + y * sScale), gFrontendFont6, Fx(sScale * size), palette_types_enum::sprites_2,
                0, 0, 0);
     const f32 width = Frontend::GetMaxTextWidth(text, gFrontendFont6) * size;
@@ -1651,6 +1658,19 @@ f32 ScreenText(const wchar_t* pEnglish, f32 x, f32 y, f32 scale, bool small, boo
     sLeft = x;
     sTop = y;
     sScale = scale;
+#if defined(GTA2_XBOX)
+    // There the small font's red and white edges look ragged on 720 lines (DrawTitle): the menu's plain red instead,
+    // 2 higher for its taller letters.
+    if (small)
+    {
+        sTop = y - 2 * scale;
+        const f32 redWidth = TextAt(Translate(pEnglish), 0, 0, MenuFont(), true, false, draw);
+        sLeft = left;
+        sTop = top;
+        sScale = oldScale;
+        return redWidth * scale;
+    }
+#endif
     const f32 width = TextAt(Translate(pEnglish), 0, 0, small ? gFrontendFont6 : MenuFont(), false, false, draw);
     sLeft = left;
     sTop = top;

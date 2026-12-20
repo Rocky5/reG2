@@ -13,6 +13,7 @@ struct RTexture
     f32 mUvScaleU = 1.0f;
     f32 mUvScaleV = 1.0f;
     bool mLinear = false;
+    bool mSmooth = false; // uploaded at twice its size (SetDoubleUploads), drawn smoothed
     D3DFORMAT mFormat = D3DFMT_A8R8G8B8;
 };
 
@@ -33,8 +34,9 @@ class XboxD3D8Renderer : public IRenderer
     static f32 ScreenShape(s32 width, s32 height);
     s32 LogicalWidth() const { return mLogicalW; }
     s32 LogicalHeight() const { return mLogicalH; }
-    s32 TargetWidth() const { return mScreenW; }
-    s32 TargetHeight() const { return mScreenH; }
+    // The screen's, also while the menus are drawn at twice their size (BeginPrescale).
+    s32 TargetWidth() const { return mPrescaleActive ? mRealW : mScreenW; }
+    s32 TargetHeight() const { return mPrescaleActive ? mRealH : mScreenH; }
 
     void SetOptions(const RenderOptions& options);
     const RenderOptions& Options() const override { return mOptions; }
@@ -113,4 +115,36 @@ class XboxD3D8Renderer : public IRenderer
     IDirect3DTexture8* mMovieTex;
     s32 mMovieTexW;
     s32 mMovieTexH;
+
+public:
+    // The menus (SHARP BILINEAR, as the PC's shader): drawn at twice the game's size with whole texels, then scaled
+    // smoothly to the screen, so 480 lines on 720 are neither blocky nor blurred. From the next frame.
+    void SetPrescale(bool prescale) { mPrescaleWanted = prescale; }
+    // Back on the screen and its memory freed, before the screen's buffers change (a new mode).
+    void DropPrescale()
+    {
+        mPrescaleWanted = false;
+        EndPrescale(false);
+        ReleasePrescale();
+    }
+    // The pause menu's textures, made while it draws: at twice their size in whole texels and drawn smoothed, the same
+    // sharp look for a menu drawn straight on the 720p game screen, where a frame of twice the size would not fit.
+    void SetDoubleUploads(bool doubled) { mDoubleUploads = doubled; }
+
+private:
+    void BeginPrescale();
+    void EndPrescale(bool show);
+    void ReleasePrescale();
+    void FillRect(s32 x1, s32 y1, s32 x2, s32 y2, D3DCOLOR colour);
+
+    bool mPrescaleWanted = false;
+    bool mDoubleUploads = false;
+    bool mPrescaleActive = false;
+    IDirect3DTexture8* mPrescaleTex = NULL;
+    s32 mPrescaleW = 0;
+    s32 mPrescaleH = 0;
+    IDirect3DSurface8* mBackBuffer = NULL;
+    IDirect3DSurface8* mBackDepth = NULL;
+    s32 mRealW = 0;
+    s32 mRealH = 0;
 };

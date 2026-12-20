@@ -9,6 +9,10 @@ XBE_NAME       = Grand Theft Auto 2 (reG2)
 XBE_MODE       = RETAIL
 XBE_TITLEID    = 47544132   # "GTA2" in ASCII
 XBE_LIMIT64MB ?= no
+# The dashboard's picture of the game and of its saves: port/resources/titleimage.bmp as XPR (DXT1), made with
+# OXDK's tools/xbx/xbx_convert.py encode.
+XBE_TITLEIMAGE = packaging/titleimage.xbx
+XBE_SAVEIMAGE  = packaging/titleimage.xbx
 OXDK_LIBCXX    = 1
 OUTPUT_DIR     = build/app_obj
 
@@ -136,6 +140,8 @@ LDFLAGS += /alternatename:__imp__KeDelayExecutionThread=__imp__KeDelayExecutionT
 LDFLAGS += /merge:D3D_URW=.bss /merge:DSOUND_URW=.bss
 
 include $(OXDK_DIR)/oxdk.mk
+
+$(OUTPUT_DIR)/default.xbe: $(XBE_TITLEIMAGE)
 
 # Ensure libSDL3.a is built before linking.
 $(OUTPUT_DIR)/$(XBE_TITLE).exe: $(SDL3_LIB)

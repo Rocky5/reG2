@@ -1,5 +1,5 @@
 // Xbox filesystem path resolution and CRT wrappers.
-// Relative paths are anchored to D:\ (the directory default.xbe launched from).
+// Relative paths are anchored to D:\ (the directory default.xbe launched from), the saves to U:\ (port_InitSaves).
 // PC CD-ROM drive probes (e.g. C:\GTAudio\...) fall back to D:\data\...
 // Undo force-included xbox_prelude.hpp redirects so we call real libcmt / XAPI.
 #undef fopen
@@ -25,6 +25,7 @@
 #include <string.h>
 #include <limits.h>
 #include <string>
+#include <SDL3/SDL_log.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX 260
@@ -58,6 +59,152 @@ static void NormalizeSlashes(char* s)
         {
             *s = '\\';
         }
+    }
+}
+
+// The game's own saves: player\ (save slots, high scores) and the settings (gta2_registry.ini). On U:, the title's
+// UDATA folder (E:\UDATA\47544132), where the dashboard shows and copies them, once port_InitSaves finds it: the saves
+// in U:\player, the settings in U:\settings.
+static const char* sSaveRoot = "D:\\";
+static const char* sSettingsRoot = "D:\\";
+
+// The folder a relative path goes in: the saves', the settings' or the game's.
+static const char* RootFor(const char* p)
+{
+    if (_strnicmp(p, "player", 6) == 0 && (p[6] == '\\' || p[6] == '/' || p[6] == '\0'))
+    {
+        return sSaveRoot;
+    }
+    return _strnicmp(p, "gta2_registry.ini", 17) == 0 ? sSettingsRoot : "D:\\";
+}
+
+static bool IsDirectory(const char* path)
+{
+    const DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// The dashboard's name for a title (TitleMeta.xbx) or a save (SaveMeta.xbx): UTF-16 with a byte order mark.
+static void WriteMeta(const char* path, const wchar_t* text)
+{
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
+    {
+        return;
+    }
+    HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+    {
+        return;
+    }
+    const unsigned short bom = 0xFEFF;
+    DWORD written = 0;
+    WriteFile(f, &bom, sizeof(bom), &written, NULL);
+    for (const wchar_t* c = text; *c; c++)
+    {
+        const unsigned short unit = static_cast<unsigned short>(*c);
+        WriteFile(f, &unit, sizeof(unit), &written, NULL);
+    }
+    CloseHandle(f);
+}
+
+// A picture the XBE carries ($$XTIMAGE: the game's, $$XSIMAGE: its saves') as the dashboard looks for it in UDATA.
+static void WriteImage(const char* section, const char* path)
+{
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
+    {
+        return;
+    }
+    HANDLE section_handle = XGetSectionHandle(section);
+    if (section_handle == INVALID_HANDLE_VALUE)
+    {
+        return;
+    }
+    const void* pData = XLoadSectionByHandle(section_handle);
+    const DWORD size = XGetSectionSize(section_handle);
+    if (pData && size)
+    {
+        HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            DWORD written = 0;
+            WriteFile(f, pData, size, &written, NULL);
+            CloseHandle(f);
+        }
+    }
+    if (pData)
+    {
+        XFreeSectionByHandle(section_handle);
+    }
+}
+
+// The files the game folder has and UDATA not yet: the settings and saves of the builds that kept them there.
+static int CopyOver(const char* from, const char* to)
+{
+    int copied = 0;
+    if (GetFileAttributesA(from) != INVALID_FILE_ATTRIBUTES && !(GetFileAttributesA(from) & FILE_ATTRIBUTE_DIRECTORY) &&
+        GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES && CopyFileA(from, to, TRUE))
+    {
+        copied++;
+    }
+    return copied;
+}
+
+void port_InitSaves()
+{
+    if (!IsDirectory("U:\\"))
+    {
+        SDL_Log("Saves: no U: (UDATA) drive, kept in the game folder D:\\");
+        return;
+    }
+    WriteMeta("U:\\TitleMeta.xbx", L"TitleName=reG2\r\n");
+    WriteImage("$$XTIMAGE", "U:\\TitleImage.xbx");
+    CreateDirectoryA("U:\\player", NULL);
+    if (!IsDirectory("U:\\player"))
+    {
+        SDL_Log("Saves: cannot make U:\\player, kept in the game folder D:\\");
+        return;
+    }
+    WriteMeta("U:\\player\\SaveMeta.xbx", L"Name=reG2 saves\r\n");
+    WriteImage("$$XSIMAGE", "U:\\player\\SaveImage.xbx");
+    int copied = 0;
+    CreateDirectoryA("U:\\settings", NULL);
+    if (IsDirectory("U:\\settings"))
+    {
+        WriteMeta("U:\\settings\\SaveMeta.xbx", L"Name=reG2 settings\r\n");
+        WriteImage("$$XSIMAGE", "U:\\settings\\SaveImage.xbx");
+        // From UDATA's top, where a test build kept it, else from the game folder.
+        if (MoveFileA("U:\\gta2_registry.ini", "U:\\settings\\gta2_registry.ini"))
+        {
+            copied++;
+        }
+        copied += CopyOver("D:\\gta2_registry.ini", "U:\\settings\\gta2_registry.ini");
+        sSettingsRoot = "U:\\settings\\";
+    }
+    else
+    {
+        SDL_Log("Saves: cannot make U:\\settings, the settings kept in the game folder D:\\");
+    }
+    WIN32_FIND_DATAA find;
+    HANDLE h = FindFirstFileA("D:\\player\\*", &find);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!(find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            {
+                char from[PATH_MAX], to[PATH_MAX];
+                snprintf(from, sizeof(from), "D:\\player\\%s", find.cFileName);
+                snprintf(to, sizeof(to), "U:\\player\\%s", find.cFileName);
+                copied += CopyOver(from, to);
+            }
+        } while (FindNextFile(h, &find));
+        FindClose(h);
+    }
+    sSaveRoot = "U:\\";
+    SDL_Log("Saves: on U: (E:\\UDATA\\47544132)");
+    if (copied)
+    {
+        SDL_Log("Saves: %d files moved into UDATA (from the game folder as copies, left there too)", copied);
     }
 }
 
@@ -99,7 +246,7 @@ const char* port_resolve_path(const char* path, char* out)
         p++;
     }
 
-    snprintf(out, PATH_MAX, "D:\\%s", p);
+    snprintf(out, PATH_MAX, "%s%s", RootFor(p), p);
     NormalizeSlashes(out);
     return out;
 }

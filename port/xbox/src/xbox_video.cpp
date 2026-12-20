@@ -169,6 +169,7 @@ class XboxVidSystem
 
     void SetMode(s32 modeId, s32 width, s32 height)
     {
+        mRenderer.DropPrescale();
         SVideo& v = mHeader.mVideo;
         v.field_40_full_screen = modeId;
         v.field_80_active_mode_q = modeId;
@@ -480,6 +481,24 @@ void port_CountGameStep()
     sTestFrame++;
 }
 
+// Before the screen's mode changes (port_SetFullscreen): the menus' double-size frame given back first.
+void port_XboxDropPrescale()
+{
+    if (sVidSystem)
+    {
+        sVidSystem->Renderer().DropPrescale();
+    }
+}
+
+// The pause menu's textures sharp on the 720p game screen (XboxD3D8Renderer::SetDoubleUploads): while it draws.
+void port_XboxMenuTextures(bool menu)
+{
+    if (sVidSystem)
+    {
+        sVidSystem->Renderer().SetDoubleUploads(menu);
+    }
+}
+
 void port_SetGameFlip(bool gameFlip)
 {
     sGameFlip = gameFlip;
@@ -787,6 +806,7 @@ VID_EXPORT void GTA2_CC Vid_FlipBuffers(SVideo* pVideo)
     XboxVidSystem* pSys = Sys(pVideo);
     if (pSys)
     {
+        pSys->Renderer().SetPrescale(port_FrontendActive()); // the menus sharp at 720p (xbox_d3d8_renderer.cpp)
         pSys->Flip(!port_GameRunning());
         LogFirstFrames();
     }

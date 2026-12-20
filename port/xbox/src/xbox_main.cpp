@@ -33,9 +33,12 @@ static void LoadXboxCmdline(std::vector<std::string>& args)
     fclose(f);
 }
 
+void port_InitSaves();
+
 int __cdecl main(int argc, char** argv)
 {
     port_StartLog(argc, argv);
+    port_InitSaves(); // the settings and saves on U: (xbox_crt.cpp)
     port_InstallCrashHandler();
 
     std::vector<std::string> args;

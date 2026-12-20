@@ -44,6 +44,10 @@ EXTERN_GLOBAL(u8, gSoundSwitchRadioCoolDown);
 int port_GetAltBinding(int control);
 #endif
 
+#if defined(GTA2_XBOX)
+void port_XboxMenuTextures(bool menu); // port/xbox/src/xbox_video.cpp
+#endif
+
 namespace PortPauseMenu
 {
 namespace
@@ -85,6 +89,9 @@ TextureCache* sGameTextures;
 
 void UseFrontendStyle(bool registering)
 {
+#if defined(GTA2_XBOX)
+    port_XboxMenuTextures(!registering);
+#endif
     sGameStyle = gGtx_0x106C;
     sGameTextures = gTextureCache_15D8;
     gGtx_0x106C = sStyle;
@@ -103,6 +110,9 @@ void UseFrontendStyle(bool registering)
 
 void UseGameStyle()
 {
+#if defined(GTA2_XBOX)
+    port_XboxMenuTextures(false);
+#endif
     gGtx_0x106C = sGameStyle;
     gTextureCache_15D8 = sGameTextures;
     if (pgbh_RegisterPalette == RegisterPalette)

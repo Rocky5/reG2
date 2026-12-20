@@ -8,7 +8,8 @@
 
 #if defined(GTA2_PORT_SDL)
 void port_SetOcclusion(const u8* pCells, s32 width, s32 height, s32 depth, f32 strength);
-void port_SetGameVerts(const void* pTileVerts, const void* pSpriteVerts);
+void port_SetGameVerts(const void* pTileVerts, const void* pSpriteVerts, const void* pScreenVerts);
+const void* port_ScreenQuadVerts();
 #endif
 EXTERN_GLOBAL_ARRAY(Vert, gTileVerts, 8);
 EXTERN_GLOBAL_ARRAY(Vert, gSpriteVerts, 8);
@@ -104,7 +105,7 @@ void ClassifyRow(s32 y, u8 (*pRows)[kSize])
 void Update()
 {
 #if defined(GTA2_XBOX)
-    port_SetGameVerts(gTileVerts, gSpriteVerts); // also the beams' (gbh_api.cpp's DrawBeams), without ambient occlusion
+    port_SetGameVerts(gTileVerts, gSpriteVerts, port_ScreenQuadVerts()); // also the beams' (gbh_api.cpp's DrawBeams), without ambient occlusion
 #endif
     if (!PortSettings::AmbientOcclusion())
     {
@@ -157,7 +158,7 @@ void Update()
     if (changed)
     {
         // The renderer knows the map's tiles and the sprites by these arrays when LIGHTING (NOON) flags none of them.
-        port_SetGameVerts(gTileVerts, gSpriteVerts);
+        port_SetGameVerts(gTileVerts, gSpriteVerts, port_ScreenQuadVerts());
         port_SetOcclusion(&sCells[0][0][0], kSize, kSize, kDepth, kStrength);
         sOn = true;
     }
