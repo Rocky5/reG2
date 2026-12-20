@@ -17,6 +17,7 @@
 #if defined(GTA2_XBOX)
 // No current folder there: the file by itself is no path, port_fopen puts the game's folder before it.
 #define fopen port_fopen
+const char* port_resolve_path(const char* path, char* out); // port/xbox/src/xbox_crt.cpp
 #endif
 
 namespace
@@ -100,6 +101,15 @@ void Write()
 #endif
         return;
     }
+#if defined(GTA2_XBOX)
+    static bool sToldWhere;
+    if (!sToldWhere)
+    {
+        sToldWhere = true;
+        char where[PATH_MAX];
+        SDL_Log("Settings: written to %s", port_resolve_path(kFileName, where));
+    }
+#endif
     for (auto& k : Keys())
     {
         fprintf(f, "[%s]\n", k.second.mName.c_str());
@@ -282,6 +292,12 @@ void Load()
         return;
     }
     sLoaded = true;
+#if defined(GTA2_XBOX)
+    {
+        char where[PATH_MAX];
+        SDL_Log("Settings: read from %s", port_resolve_path(kFileName, where));
+    }
+#endif
     FILE* f = fopen(kFileName, "r");
     if (!f)
     {

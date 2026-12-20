@@ -67,10 +67,18 @@ static void NormalizeSlashes(char* s)
 // in U:\player, the settings in U:\settings.
 static const char* sSaveRoot = "D:\\";
 static const char* sSettingsRoot = "D:\\";
+// port_InitSaves done: also at the first use of a save or the settings, which may come before main calls it (a static
+// constructor reading a setting), or the settings would be read from the game folder and written to U:.
+static bool sSavesReady;
+void port_InitSaves();
 
 // The folder a relative path goes in: the saves', the settings' or the game's.
 static const char* RootFor(const char* p)
 {
+    if (!sSavesReady && (_strnicmp(p, "player", 6) == 0 || _strnicmp(p, "gta2_registry.ini", 17) == 0))
+    {
+        port_InitSaves();
+    }
     if (_strnicmp(p, "player", 6) == 0 && (p[6] == '\\' || p[6] == '/' || p[6] == '\0'))
     {
         return sSaveRoot;
@@ -151,6 +159,11 @@ static int CopyOver(const char* from, const char* to)
 
 void port_InitSaves()
 {
+    if (sSavesReady)
+    {
+        return;
+    }
+    sSavesReady = true;
     if (!IsDirectory("U:\\"))
     {
         SDL_Log("Saves: no U: (UDATA) drive, kept in the game folder D:\\");
@@ -204,7 +217,23 @@ void port_InitSaves()
     SDL_Log("Saves: on U: (E:\\UDATA\\47544132)");
     if (copied)
     {
-        SDL_Log("Saves: %d files moved into UDATA (from the game folder as copies, left there too)", copied);
+        SDL_Log("Saves: %d files copied into UDATA", copied);
+    }
+    // The game folder's own, copied above, out of the way and kept: D:\Old Save Settings.
+    const char kOld[] = "D:\\Old Save Settings";
+    const bool oldSettings = sSettingsRoot[0] == 'U' && GetFileAttributesA("D:\\gta2_registry.ini") != INVALID_FILE_ATTRIBUTES;
+    const bool oldSaves = IsDirectory("D:\\player");
+    if (oldSettings || oldSaves)
+    {
+        CreateDirectoryA(kOld, NULL);
+        if (oldSettings && MoveFileA("D:\\gta2_registry.ini", "D:\\Old Save Settings\\gta2_registry.ini"))
+        {
+            SDL_Log("Saves: the game folder's gta2_registry.ini moved to %s", kOld);
+        }
+        if (oldSaves && MoveFileA("D:\\player", "D:\\Old Save Settings\\player"))
+        {
+            SDL_Log("Saves: the game folder's player folder moved to %s", kOld);
+        }
     }
 }
 
