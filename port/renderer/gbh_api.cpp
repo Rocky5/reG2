@@ -15,6 +15,8 @@
 // port/xbox/src/xbox_video.cpp
 u32 port_XboxFreeKb();
 void port_XboxTexturesTrimmed(u32 count, u32 beforeKb, u32 afterKb);
+bool port_XboxTextureReady(const RTexture* pTex); // xbox_d3d8_renderer.cpp
+f32 port_XboxPlaceMenu(bool left, bool wide);
 #endif
 
 namespace
@@ -341,6 +343,9 @@ RTexture* Resolve(STexture* pTexture, int variant)
             return 0;
         }
         pData->mDirty[variant] = false;
+#if defined(GTA2_XBOX)
+        pData->mDirty[variant] = !port_XboxTextureReady(pData->mTex[variant]); // no memory: again next time
+#endif
     }
     return pData->mTex[variant];
 }
@@ -1893,6 +1898,12 @@ RTexture* Picture(s32 i, s32 width, s32 height, const u32* pRgba, u32 version)
         }
         gRenderer->UploadTexture(gPictures[i], width, height, pRgba, RMIP_ALPHA);
         gPictureVersions[i] = version;
+#if defined(GTA2_XBOX)
+        if (!port_XboxTextureReady(gPictures[i])) // no memory: again next time
+        {
+            gPictureVersions[i] = ~version;
+        }
+#endif
     }
     return gPictures[i];
 }
@@ -1915,7 +1926,7 @@ void port_DrawPicture(s32 slot, s32 width, s32 height, const u32* pRgba, const f
 }
 
 #if defined(GTA2_XBOX)
-// Before the screen's buffers grow (Vid_SetMode).
+// When a texture finds no memory (XboxD3D8Renderer::UploadTexture).
 void port_FreeUnseenTextures()
 {
     if (gRenderer)
@@ -1987,6 +1998,34 @@ u32 gParticleVersions[kNumParticleTextures];
 IRenderer* gParticleTexturesOwner;
 } // namespace
 
+#if defined(GTA2_XBOX)
+// At a new mode (Vid_SetMode), with nothing being drawn: the game's do not fit beside the menus, nor the menus' beside
+// the game. Each is uploaded again from its pixels when next drawn.
+void port_FreeAllTextures()
+{
+    if (!gRenderer)
+    {
+        return;
+    }
+    const u32 before = port_XboxFreeKb();
+    u32 freed = FreeUnseen(0);
+    const auto freeAll = [&freed](RTexture** ppTextures, s32 count, const IRenderer* pOwner) {
+        for (s32 i = 0; i < count && pOwner == gRenderer; i++)
+        {
+            if (ppTextures[i])
+            {
+                gRenderer->FreeTexture(ppTextures[i]);
+                ppTextures[i] = NULL;
+                freed++;
+            }
+        }
+    };
+    freeAll(gPictures, kNumPictures + kNumMinimapTextures, gPicturesOwner);
+    freeAll(gParticleTextures, kNumParticleTextures, gParticleTexturesOwner);
+    port_XboxTexturesTrimmed(freed, before, port_XboxFreeKb());
+}
+#endif
+
 // Converted at the next scene rather than on its first draw, as draws with alpha take it: the render options reach
 // the renderer only as the frame loop starts, and a change would convert it again.
 void port_PreloadTexture(STexture* pTexture)
@@ -2023,6 +2062,12 @@ void port_DrawParticles(s32 slot, s32 width, s32 height, const u32* pRgba, u32 v
         }
         gRenderer->UploadTexture(gParticleTextures[slot], width, height, pRgba, RMIP_ALPHA);
         gParticleVersions[slot] = version;
+#if defined(GTA2_XBOX)
+        if (!port_XboxTextureReady(gParticleTextures[slot]))
+        {
+            gParticleVersions[slot] = ~version;
+        }
+#endif
     }
     const u32 flags = FLAG_VERTEX_DIFFUSE | (additive ? FLAG_BLEND_ADD : FLAG_BLEND_ALPHA | FLAG_LIGHTING | FLAG_TINTED);
     for (s32 q = 0; q < count; q++)
@@ -2212,6 +2257,75 @@ GBH_EXPORT s32 GTA2_CC gbh_LoadImage(SImage* pImage)
     return slot;
 }
 
+#if defined(GTA2_XBOX)
+namespace
+{
+// A part of a picture, whole texels but for one column drawn wider.
+void BlitPart(const ImageEntry& img, s32 srcLeft, s32 srcRight, s32 height, f32 x, f32 width)
+{
+    Vert v[4];
+    memset(v, 0, sizeof(v));
+    const bool column = srcRight - srcLeft == 1;
+    const f32 u0 = srcLeft + (column ? 0.5f : 0.0f), u1 = column ? u0 : (f32)srcRight;
+    for (s32 i = 0; i < 4; i++)
+    {
+        const bool right = i == 1 || i == 2;
+        v[i].x = x + (right ? width : 0.0f);
+        v[i].y = i >= 2 ? (f32)height : 0.0f;
+        v[i].z = v[i].w = 1.0f;
+        v[i].u = right ? u1 : u0;
+        v[i].v = v[i].y;
+    }
+    RenderVerts(FLAG_NO_FILTER | FLAG_INTERNAL_BLIT, img.mTexture, v, 4, 255);
+}
+
+// The menu's 4:3 pages on a wide screen, nothing stretched: black but for the red bar at their column 548, they are
+// drawn wider there, up to the screen's right edge, with the logo right of it in the corner. A page with a photo at its
+// left is at the screen's left edge, one without stays in the middle. The credits and the pictures all across have no
+// such column and stay as they are. False for any other picture.
+bool BlitMenuPage(const ImageEntry& img, s32 srcWidth, s32 srcHeight, s32 dstX, s32 dstY)
+{
+    const s32 kSplit = 548, kBarBottom = 60, kPhotoWidth = 278;
+    const bool whole = dstX == 0 && srcWidth == 640;
+    const bool photo = dstX == 0 && srcWidth == kPhotoWidth;
+    const bool right = dstX == kPhotoWidth && srcWidth == 640 - kPhotoWidth;
+    const TexData* pData = Data(img.mTexture);
+    if (dstY != 0 || srcHeight != 480 || !(whole || photo || right) || !pData || pData->mPixels.empty())
+    {
+        return false;
+    }
+    const auto lit = [&](s32 x, s32 top) {
+        for (s32 y = top; y < srcHeight; y++)
+        {
+            if (pData->mPixels[(size_t)y * img.mWidth + x] & 0xF0F0F0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (photo) // its right half follows
+    {
+        port_XboxPlaceMenu(true, true);
+        BlitPart(img, 0, srcWidth, srcHeight, 0.0f, (f32)srcWidth);
+        return true;
+    }
+    const s32 split = kSplit - dstX;
+    const bool wide = !lit(split, kBarBottom);
+    const f32 more = port_XboxPlaceMenu(wide && (right || lit(0, kBarBottom)), wide);
+    if (more <= 0.0f)
+    {
+        BlitPart(img, 0, srcWidth, srcHeight, (f32)dstX, (f32)srcWidth);
+        return true;
+    }
+    BlitPart(img, 0, split, srcHeight, (f32)dstX, (f32)split);
+    BlitPart(img, split, split + 1, srcHeight, (f32)kSplit, more);
+    BlitPart(img, split, srcWidth, srcHeight, kSplit + more, (f32)(srcWidth - split));
+    return true;
+}
+} // namespace
+#endif
+
 GBH_EXPORT s32 GTA2_CC gbh_BlitImage(s32 imageIndex, s32 srcLeft, s32 srcTop, s32 srcRight, s32 srcBottom, s32 dstX, s32 dstY)
 {
     LogCall("BlitImage", imageIndex, 0, 0);
@@ -2225,6 +2339,12 @@ GBH_EXPORT s32 GTA2_CC gbh_BlitImage(s32 imageIndex, s32 srcLeft, s32 srcTop, s3
     {
         return -2;
     }
+#if defined(GTA2_XBOX)
+    if (srcLeft == 0 && srcTop == 0 && BlitMenuPage(img, srcRight, srcBottom, dstX, dstY))
+    {
+        return 0;
+    }
+#endif
     Vert verts[4];
     memset(verts, 0, sizeof(verts));
     const f32 w = (f32)(srcRight - srcLeft);

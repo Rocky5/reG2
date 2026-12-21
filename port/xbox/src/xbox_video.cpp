@@ -169,7 +169,7 @@ class XboxVidSystem
 
     void SetMode(s32 modeId, s32 width, s32 height)
     {
-        mRenderer.DropPrescale();
+        mRenderer.ReleaseForMode();
         SVideo& v = mHeader.mVideo;
         v.field_40_full_screen = modeId;
         v.field_80_active_mode_q = modeId;
@@ -183,7 +183,10 @@ class XboxVidSystem
     {
         mSurfaceW = width;
         mSurfaceH = height;
+        std::vector<u16>().swap(mSurface); // assign alone keeps a 720p game's 1.8 MB in the menus
         mSurface.assign(static_cast<size_t>(width) * static_cast<size_t>(height), kSurfaceKey);
+        mHeader.mVideo.field_50_surface_pixels_ptr = &mSurface[0];
+        mHeader.mVideo.field_54_surface_pixels_pitch = static_cast<u32>(width * 2);
         mSurfaceClean = true;
     }
 
@@ -420,7 +423,7 @@ void GameSize(int screenW, int screenH, int* pW, int* pH)
 }
 } // namespace
 
-void port_FreeUnseenTextures(); // port/renderer/gbh_api.cpp
+void port_FreeAllTextures(); // port/renderer/gbh_api.cpp
 
 // For gbh_api.cpp's TrimTextures.
 u32 port_XboxFreeKb()
@@ -481,13 +484,19 @@ void port_CountGameStep()
     sTestFrame++;
 }
 
-// Before the screen's mode changes (port_SetFullscreen): the menus' double-size frame given back first.
-void port_XboxDropPrescale()
+// Where the menu's page is drawn on a wide screen (gbh_BlitImage): XboxD3D8Renderer::PlaceMenu. In the middle with
+// ASPECT RATIO at 4:3.
+float port_XboxPlaceMenu(bool left, bool wide)
 {
-    if (sVidSystem)
+    if (!sVidSystem)
     {
-        sVidSystem->Renderer().DropPrescale();
+        return 0.0f;
     }
+    if (ScreenGet("port_aspect_ratio", 0) == 1)
+    {
+        left = wide = false;
+    }
+    return sVidSystem->Renderer().PlaceMenu(left, wide);
 }
 
 // The pause menu's textures sharp on the 720p game screen (XboxD3D8Renderer::SetDoubleUploads): while it draws.
@@ -774,7 +783,8 @@ VID_EXPORT s32 GTA2_CC Vid_SetMode(SVideo* pVideo, HWND hWnd, s32 modeId)
         h = 480;
     }
 
-    port_FreeUnseenTextures();
+    pSys->Renderer().ReleaseForMode();
+    port_FreeAllTextures();
     port_SetFullscreen(hWnd, true);
     pVideo->field_4C0_hwnd = hWnd;
 
@@ -792,8 +802,8 @@ VID_EXPORT s32 GTA2_CC Vid_SetMode(SVideo* pVideo, HWND hWnd, s32 modeId)
 
     pSys->Renderer().SetKeepShape(ScreenGet("port_aspect_ratio", 0) != 0);
     pSys->SetMode(modeId, w, h);
-    SDL_Log("Vid_SetMode %d: %dx%d (screen %dx%d)", modeId, w, h,
-            pSys->Renderer().TargetWidth(), pSys->Renderer().TargetHeight());
+    SDL_Log("Vid_SetMode %d: %dx%d (screen %dx%d), RAM free %u KB", modeId, w, h,
+            pSys->Renderer().TargetWidth(), pSys->Renderer().TargetHeight(), port_XboxFreeKb());
     return 0;
 }
 
@@ -806,7 +816,6 @@ VID_EXPORT void GTA2_CC Vid_FlipBuffers(SVideo* pVideo)
     XboxVidSystem* pSys = Sys(pVideo);
     if (pSys)
     {
-        pSys->Renderer().SetPrescale(port_FrontendActive()); // the menus sharp at 720p (xbox_d3d8_renderer.cpp)
         pSys->Flip(!port_GameRunning());
         LogFirstFrames();
     }

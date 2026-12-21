@@ -90,13 +90,10 @@ SDL_Window* port_MainSDLWindow()
     return sMainWindow ? sMainWindow->mSdl : NULL;
 }
 
-void port_XboxDropPrescale(); // xbox_video.cpp
-
 void port_SetFullscreen(HWND h, bool)
 {
     if (h && W(h)->mSdl)
     {
-        port_XboxDropPrescale();
         SDL_SetWindowFullscreenMode(W(h)->mSdl, port_FullscreenMode());
         SDL_SetWindowFullscreen(W(h)->mSdl, true);
     }

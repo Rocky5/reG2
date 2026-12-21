@@ -34,9 +34,8 @@ class XboxD3D8Renderer : public IRenderer
     static f32 ScreenShape(s32 width, s32 height);
     s32 LogicalWidth() const { return mLogicalW; }
     s32 LogicalHeight() const { return mLogicalH; }
-    // The screen's, also while the menus are drawn at twice their size (BeginPrescale).
-    s32 TargetWidth() const { return mPrescaleActive ? mRealW : mScreenW; }
-    s32 TargetHeight() const { return mPrescaleActive ? mRealH : mScreenH; }
+    s32 TargetWidth() const { return mScreenW; }
+    s32 TargetHeight() const { return mScreenH; }
 
     void SetOptions(const RenderOptions& options);
     const RenderOptions& Options() const override { return mOptions; }
@@ -117,34 +116,20 @@ class XboxD3D8Renderer : public IRenderer
     s32 mMovieTexH;
 
 public:
-    // The menus (SHARP BILINEAR, as the PC's shader): drawn at twice the game's size with whole texels, then scaled
-    // smoothly to the screen, so 480 lines on 720 are neither blocky nor blurred. From the next frame.
-    void SetPrescale(bool prescale) { mPrescaleWanted = prescale; }
-    // Back on the screen and its memory freed, before the screen's buffers change (a new mode).
-    void DropPrescale()
-    {
-        mPrescaleWanted = false;
-        EndPrescale(false);
-        ReleasePrescale();
-    }
-    // The pause menu's textures, made while it draws: at twice their size in whole texels and drawn smoothed, the same
-    // sharp look for a menu drawn straight on the 720p game screen, where a frame of twice the size would not fit.
+    // For a new mode: the textures kept for the last one's size given back.
+    void ReleaseForMode();
+    // Where a 4:3 menu page is on a wider screen: at its left edge or in the middle, and whether what is right of the
+    // page is drawn on too, not left black. The width there, in the page's pixels (0 if none).
+    f32 PlaceMenu(bool left, bool wide);
+    // The pause menu's textures, made while it draws: at twice their size in whole texels and drawn smoothed, sharp on
+    // the 720p game screen. The main menus' letters are always made so (MenuStretched).
     void SetDoubleUploads(bool doubled) { mDoubleUploads = doubled; }
 
 private:
-    void BeginPrescale();
-    void EndPrescale(bool show);
-    void ReleasePrescale();
-    void FillRect(s32 x1, s32 y1, s32 x2, s32 y2, D3DCOLOR colour);
+    bool MenuStretched() const;
 
-    bool mPrescaleWanted = false;
+    bool mMenuLeft = false;
+    bool mMenuWide = false;
+
     bool mDoubleUploads = false;
-    bool mPrescaleActive = false;
-    IDirect3DTexture8* mPrescaleTex = NULL;
-    s32 mPrescaleW = 0;
-    s32 mPrescaleH = 0;
-    IDirect3DSurface8* mBackBuffer = NULL;
-    IDirect3DSurface8* mBackDepth = NULL;
-    s32 mRealW = 0;
-    s32 mRealH = 0;
 };

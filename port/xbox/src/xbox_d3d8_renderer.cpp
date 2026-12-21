@@ -2,6 +2,11 @@
 #include <algorithm>
 #include <math.h>
 #include <string.h>
+#include <SDL3/SDL_log.h>
+
+u32 port_XboxFreeKb(); // xbox_video.cpp
+void port_FreeUnseenTextures(); // port/renderer/gbh_api.cpp
+bool port_FrontendActive(); // port/src/game_hooks.cpp
 
 extern volatile unsigned gXboxPresents; // xbox_crash.cpp: a game that stops presenting hangs
 
@@ -234,7 +239,9 @@ void XboxD3D8Renderer::UploadTexture(RTexture* pTex, s32 width, s32 height, cons
 
     // Each texel as 2x2 (SetDoubleUploads).
     std::vector<u32> doubled;
-    const bool smooth = mDoubleUploads && width <= 512 && height <= 512;
+    // The menus' letters too: 480 lines on 720 are then neither blocky nor blurred.
+    const bool smooth = (mDoubleUploads && width <= 512 && height <= 512) ||
+        (width <= 128 && height <= 128 && MenuStretched());
     if (smooth)
     {
         doubled.resize(static_cast<size_t>(width) * height * 4);
@@ -353,8 +360,22 @@ void XboxD3D8Renderer::UploadTexture(RTexture* pTex, s32 width, s32 height, cons
             pTex->mTex->Release();
             pTex->mTex = NULL;
         }
-        if (FAILED(mDevice->CreateTexture(static_cast<UINT>(width), static_cast<UINT>(height), 1, 0, fmt, D3DPOOL_MANAGED, &pTex->mTex)))
+        HRESULT made = mDevice->CreateTexture(static_cast<UINT>(width), static_cast<UINT>(height), 1, 0, fmt, D3DPOOL_MANAGED, &pTex->mTex);
+        if (FAILED(made))
         {
+            // Out of memory: those not seen lately go.
+            port_FreeUnseenTextures();
+            made = mDevice->CreateTexture(static_cast<UINT>(width), static_cast<UINT>(height), 1, 0, fmt, D3DPOOL_MANAGED, &pTex->mTex);
+        }
+        if (FAILED(made))
+        {
+            pTex->mTex = NULL;
+            static u32 sLogged;
+            if (sLogged < 10)
+            {
+                sLogged++;
+                SDL_Log("Memory: no room for a %dx%d texture, RAM free %u KB", width, height, port_XboxFreeKb());
+            }
             return;
         }
         pTex->mWidth = width;
@@ -454,6 +475,26 @@ void XboxD3D8Renderer::UploadTexture(RTexture* pTex, s32 width, s32 height, cons
     pTex->mTex->UnlockRect(0);
 }
 
+// Whether its upload found memory (gbh_api.cpp): tried again if not.
+bool port_XboxTextureReady(const RTexture* pTex)
+{
+    return pTex && pTex->mTex;
+}
+
+void XboxD3D8Renderer::ReleaseForMode()
+{
+    if (mDevice)
+    {
+        Flush();
+        mDevice->SetTexture(0, NULL);
+        mBoundTex = NULL;
+        mStateValid = false;
+        mDevice->BlockUntilIdle(); // every texture is freed next (Vid_SetMode)
+    }
+    ReleaseTempTextures();
+    mMenuLeft = mMenuWide = false;
+}
+
 void XboxD3D8Renderer::FreeTexture(RTexture* pTex)
 {
     if (!pTex)
@@ -485,7 +526,6 @@ void XboxD3D8Renderer::EnsureSceneBegun()
         return;
     }
     UpdateScreenSizeFromDevice();
-    BeginPrescale();
     mDevice->BeginScene();
     mSceneBegun = true;
     mDevice->SetVertexShader(kFvf);
@@ -518,174 +558,36 @@ void XboxD3D8Renderer::EndScene()
     Flush();
 }
 
-void XboxD3D8Renderer::BeginPrescale()
+// The menus, their lines stretched by a fraction on the screen (480 on 720); at 480p pixels are whole.
+bool XboxD3D8Renderer::MenuStretched() const
 {
-    mRealW = mScreenW;
-    mRealH = mScreenH;
-    if (!mPrescaleWanted || mPrescaleActive)
+    if (!port_FrontendActive())
     {
-        if (!mPrescaleWanted)
-        {
-            ReleasePrescale();
-        }
-        return;
+        return false;
     }
     f32 dx, dy, dw, dh;
     ComputeViewportRect(&dx, &dy, &dw, &dh);
-    // Only where the game's lines are stretched by a fraction (480 on 720): at 480p or twice it, pixels are whole.
     const f32 scale = dh / static_cast<f32>(mLogicalH > 0 ? mLogicalH : 480);
-    if (scale <= 1.01f || fabsf(scale - floorf(scale + 0.5f)) < 0.01f)
-    {
-        ReleasePrescale();
-        return;
-    }
-    const s32 w = (mLogicalW > 0 ? mLogicalW : 640) * 2;
-    const s32 h = (mLogicalH > 0 ? mLogicalH : 480) * 2;
-    if (!mPrescaleTex || mPrescaleW != w || mPrescaleH != h)
-    {
-        ReleasePrescale();
-        if (FAILED(mDevice->CreateTexture(static_cast<UINT>(w), static_cast<UINT>(h), 1, D3DUSAGE_RENDERTARGET,
-                                          D3DFMT_LIN_X8R8G8B8, D3DPOOL_DEFAULT, &mPrescaleTex)))
-        {
-            mPrescaleTex = NULL;
-            return;
-        }
-        mPrescaleW = w;
-        mPrescaleH = h;
-    }
-    IDirect3DSurface8* pTarget = NULL;
-    if (FAILED(mPrescaleTex->GetSurfaceLevel(0, &pTarget)) || !pTarget)
-    {
-        return;
-    }
-    if (FAILED(mDevice->GetRenderTarget(&mBackBuffer)))
-    {
-        mBackBuffer = NULL;
-    }
-    if (FAILED(mDevice->GetDepthStencilSurface(&mBackDepth)))
-    {
-        mBackDepth = NULL;
-    }
-    if (!mBackBuffer || FAILED(mDevice->SetRenderTarget(pTarget, NULL)))
-    {
-        pTarget->Release();
-        EndPrescale(false);
-        return;
-    }
-    pTarget->Release();
-    mPrescaleActive = true;
-    mScreenW = w;
-    mScreenH = h;
-    const D3DVIEWPORT8 viewport = {0, 0, static_cast<DWORD>(w), static_cast<DWORD>(h), 0.0f, 1.0f};
-    mDevice->SetViewport(&viewport);
+    return scale > 1.01f && fabsf(scale - floorf(scale + 0.5f)) >= 0.01f;
 }
 
-// A rectangle of the target in one colour. The menus' double-size frame is filled by drawing: a clear there left the
-// memory as it was (a white page under the CHEATS page's lines).
-void XboxD3D8Renderer::FillRect(s32 x1, s32 y1, s32 x2, s32 y2, D3DCOLOR colour)
+f32 XboxD3D8Renderer::PlaceMenu(bool left, bool wide)
 {
-    if (!mPrescaleActive)
-    {
-        D3DRECT rc = {x1, y1, x2, y2};
-        mDevice->Clear(1, &rc, D3DCLEAR_TARGET, colour, 1.0f, 0);
-        return;
-    }
-    Flush();
-    mDevice->SetTexture(0, NULL);
-    mDevice->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
-    mDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
-    mDevice->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    mDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    const f32 l = static_cast<f32>(x1) - 0.5f, t = static_cast<f32>(y1) - 0.5f;
-    const f32 r = static_cast<f32>(x2) - 0.5f, b = static_cast<f32>(y2) - 0.5f;
-    const D3DVert quad[4] = {
-        {l, t, 0.0f, 1.0f, colour, 0.0f, 0.0f},
-        {r, t, 0.0f, 1.0f, colour, 0.0f, 0.0f},
-        {l, b, 0.0f, 1.0f, colour, 0.0f, 0.0f},
-        {r, b, 0.0f, 1.0f, colour, 0.0f, 0.0f},
-    };
-    mDevice->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(D3DVert));
-    mBoundTex = NULL;
-    mStateValid = false;
-}
-
-// Back to the screen; with show, the menu drawn on it, smoothly scaled to its place.
-void XboxD3D8Renderer::EndPrescale(bool show)
-{
-    if (mPrescaleActive)
+    if (left != mMenuLeft || wide != mMenuWide)
     {
         Flush();
-        mDevice->SetRenderTarget(mBackBuffer, mBackDepth);
-        mPrescaleActive = false;
-        mScreenW = mRealW;
-        mScreenH = mRealH;
-        const D3DVIEWPORT8 viewport = {0, 0, static_cast<DWORD>(mScreenW), static_cast<DWORD>(mScreenH), 0.0f, 1.0f};
-        mDevice->SetViewport(&viewport);
+        mMenuLeft = left;
+        mMenuWide = wide;
+        ApplyClipRect();
     }
-    if (mBackBuffer)
-    {
-        mBackBuffer->Release();
-        mBackBuffer = NULL;
-    }
-    if (mBackDepth)
-    {
-        mBackDepth->Release();
-        mBackDepth = NULL;
-    }
-    if (!show || !mPrescaleTex)
-    {
-        return;
-    }
-    mDevice->SetScissors(0, FALSE, NULL);
-    mDevice->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
     f32 dx, dy, dw, dh;
     ComputeViewportRect(&dx, &dy, &dw, &dh);
-    mDevice->SetTexture(0, mPrescaleTex);
-    mDevice->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-    mDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-    mDevice->SetTextureStageState(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
-    mDevice->SetTextureStageState(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
-    mDevice->SetTextureStageState(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
-    mDevice->SetTextureStageState(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
-    mDevice->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    mDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    // A linear texture: coordinates in texels.
-    const f32 fw = static_cast<f32>(mPrescaleW);
-    const f32 fh = static_cast<f32>(mPrescaleH);
-    const D3DVert quad[4] = {
-        {dx - 0.5f, dy - 0.5f, 0.0f, 1.0f, 0xFFFFFFFFu, 0.0f, 0.0f},
-        {dx + dw - 0.5f, dy - 0.5f, 0.0f, 1.0f, 0xFFFFFFFFu, fw, 0.0f},
-        {dx - 0.5f, dy + dh - 0.5f, 0.0f, 1.0f, 0xFFFFFFFFu, 0.0f, fh},
-        {dx + dw - 0.5f, dy + dh - 0.5f, 0.0f, 1.0f, 0xFFFFFFFFu, fw, fh},
-    };
-    mDevice->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(D3DVert));
-    mDevice->SetTexture(0, NULL);
-    mBoundTex = NULL;
-    mStateValid = false;
-}
-
-// Its memory back to the game once the menus are left.
-void XboxD3D8Renderer::ReleasePrescale()
-{
-    if (mPrescaleTex && !mPrescaleActive)
-    {
-        mPrescaleTex->Release();
-        mPrescaleTex = NULL;
-        mPrescaleW = mPrescaleH = 0;
-    }
+    const f32 beside = static_cast<f32>(mScreenW) - dx - dw;
+    return wide && beside > 1.0f ? beside * static_cast<f32>(mLogicalW) / dw : 0.0f;
 }
 
 void XboxD3D8Renderer::ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f32* pDstH) const
 {
-    if (mPrescaleActive)
-    {
-        // The whole target, made in the game's shape.
-        *pDstX = 0.0f;
-        *pDstY = 0.0f;
-        *pDstW = static_cast<f32>(mScreenW);
-        *pDstH = static_cast<f32>(mScreenH);
-        return;
-    }
     const f32 sw = static_cast<f32>(mScreenW);
     const f32 sh = static_cast<f32>(mScreenH);
     const f32 lw = static_cast<f32>(mLogicalW > 0 ? mLogicalW : 640);
@@ -707,7 +609,7 @@ void XboxD3D8Renderer::ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f
     {
         *pDstH = sh;
         *pDstW = sw * lAspect / sAspect;
-        *pDstX = (sw - *pDstW) * 0.5f;
+        *pDstX = mMenuLeft && port_FrontendActive() ? 0.0f : (sw - *pDstW) * 0.5f;
         *pDstY = 0.0f;
     }
     else
@@ -723,14 +625,7 @@ void XboxD3D8Renderer::ComputeViewportRect(f32* pDstX, f32* pDstY, f32* pDstW, f
 void XboxD3D8Renderer::ClearScreen(D3DCOLOR colour)
 {
     mDevice->SetScissors(0, FALSE, NULL);
-    if (mPrescaleActive)
-    {
-        FillRect(0, 0, mScreenW, mScreenH, colour);
-    }
-    else
-    {
-        mDevice->Clear(0, NULL, D3DCLEAR_TARGET, colour, 1.0f, 0);
-    }
+    mDevice->Clear(0, NULL, D3DCLEAR_TARGET, colour, 1.0f, 0);
     ApplyClipRect();
 }
 
@@ -744,7 +639,8 @@ void XboxD3D8Renderer::ApplyClipRect()
     ComputeViewportRect(&dx, &dy, &dw, &dh);
     // Where the picture is: nothing is drawn on the bars beside it.
     const s32 left = static_cast<s32>(dx + 0.5f), top = static_cast<s32>(dy + 0.5f);
-    const s32 right = static_cast<s32>(dx + dw + 0.5f), bottom = static_cast<s32>(dy + dh + 0.5f);
+    const s32 right = mMenuWide && port_FrontendActive() ? mScreenW : static_cast<s32>(dx + dw + 0.5f);
+    const s32 bottom = static_cast<s32>(dy + dh + 0.5f);
     if (!mClipActive)
     {
         if (left <= 0 && top <= 0 && right >= mScreenW && bottom >= mScreenH)
@@ -846,9 +742,9 @@ void XboxD3D8Renderer::ApplyState(RTexture* pTex, u32 state)
         mDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
     }
 
-    // In the menus drawn at twice the size, whole texels: the smoothing is the scale to the screen (EndPrescale).
-    const bool wantLinear = ((state & RS_FILTER_LINEAR) != 0 && mOptions.mTextureFilter != 3 && !mPrescaleActive) ||
-        (effTex && effTex->mSmooth && !mPrescaleActive);
+    // The stretched menus all smoothed, their pictures too: whole texels would come out uneven.
+    const bool wantLinear = ((state & RS_FILTER_LINEAR) != 0 && mOptions.mTextureFilter != 3) ||
+        (effTex && (effTex->mSmooth || MenuStretched()));
     const DWORD filter = wantLinear ? D3DTEXF_LINEAR : D3DTEXF_POINT;
     mDevice->SetTextureStageState(0, D3DTSS_MINFILTER, filter);
     mDevice->SetTextureStageState(0, D3DTSS_MAGFILTER, filter);
@@ -880,6 +776,10 @@ void XboxD3D8Renderer::DrawTriangles(const RVertex* pVerts, s32 count, RTexture*
     if (!mDevice || !pVerts || count <= 0)
     {
         return;
+    }
+    if (pTex && !pTex->mTex && !(state & RS_NO_TEXTURE))
+    {
+        return; // no memory for it yet: nothing, not a white shape
     }
     EnsureSceneBegun();
 
@@ -969,7 +869,7 @@ void XboxD3D8Renderer::Clear(u8 r, u8 g, u8 b, s32 left, s32 top, s32 right, s32
     rc.y2 = std::min<s32>(mScreenH, static_cast<s32>(ceilf(dy + bottom * sy)));
     if (rc.x2 > rc.x1 && rc.y2 > rc.y1)
     {
-        FillRect(rc.x1, rc.y1, rc.x2, rc.y2, D3DCOLOR_XRGB(r, g, b));
+        mDevice->Clear(1, &rc, D3DCLEAR_TARGET, D3DCOLOR_XRGB(r, g, b), 1.0f, 0);
     }
 }
 
@@ -1028,8 +928,8 @@ void XboxD3D8Renderer::CompositeSurface(const u16* pRgb565, s32 pitchBytes, s32 
     mDevice->SetTexture(0, mSurfaceTex);
     mDevice->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
     mDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-    mDevice->SetTextureStageState(0, D3DTSS_MINFILTER, mPrescaleActive ? D3DTEXF_POINT : D3DTEXF_LINEAR);
-    mDevice->SetTextureStageState(0, D3DTSS_MAGFILTER, mPrescaleActive ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+    mDevice->SetTextureStageState(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+    mDevice->SetTextureStageState(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
     mDevice->SetTextureStageState(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
     mDevice->SetTextureStageState(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
     mDevice->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
@@ -1061,7 +961,6 @@ void XboxD3D8Renderer::Present()
         return;
     }
     Flush();
-    EndPrescale(true);
     if (mSceneBegun)
     {
         mDevice->EndScene();
@@ -1083,7 +982,6 @@ void XboxD3D8Renderer::PresentImage(const u8* pRgba, s32 width, s32 height)
     {
         EnsureSceneBegun();
     }
-    EndPrescale(false); // movies straight to the screen
 
     if (!mMovieTex || mMovieTexW != width || mMovieTexH != height)
     {
